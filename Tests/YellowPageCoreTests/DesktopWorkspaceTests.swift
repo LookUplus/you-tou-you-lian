@@ -36,6 +36,22 @@ import Foundation
         #expect(try workspace.history().isEmpty)
         #expect(throws: (any Error).self) { try workspace.apply(plan: plan, selected: [], writer: "native") }
     }
+    @Test func demoCanSaveAndUndoNumbersAndLabelsTogether() throws {
+        let workspace = DesktopWorkspace(mode: .demo, baseDirectory: directory)
+        let plan = try demoPlan(workspace)
+        #expect(plan.labelSuggestions.map(\.sender) == ["10600000004", "4000000001", "95000"])
+        let journal = try workspace.apply(plan: plan, selected: ["10600000003", "10600000004", "95000", "4000000001"], writer: "automatic")
+        #expect(journal.version == 2)
+        #expect(journal.entries.flatMap(\.added).map(\.label) == ["示例银行会员"])
+        #expect(try workspace.history().first?.relabeled == 3)
+        let after = try demoPlan(workspace)
+        #expect(after.labelSuggestions.isEmpty)
+        #expect(after.additions.count == 2)
+        _ = try workspace.undo(path: #require(workspace.lastJournalPath))
+        let restored = try demoPlan(workspace)
+        #expect(restored.additions.map(\.sender) == plan.additions.map(\.sender))
+        #expect(restored.labelSuggestions.map(\.existingPhone) == plan.labelSuggestions.map(\.existingPhone))
+    }
     @Test func realWorkspaceRejectsDemoBeforeContactOrMessageAccess() throws {
         let demo = DesktopWorkspace(mode: .demo, baseDirectory: directory)
         let real = DesktopWorkspace(mode: .personal, baseDirectory: directory)

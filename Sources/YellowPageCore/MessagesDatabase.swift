@@ -2,6 +2,7 @@ import Foundation
 import CSQLite
 import LegacyBody
 import Darwin
+import CryptoKit
 
 public struct MessagesAccessError: Error, CustomStringConvertible, Sendable {
     public enum Kind: Sendable { case permission, missingDatabase, cannotOpen }
@@ -14,7 +15,7 @@ public struct MessagesAccessError: Error, CustomStringConvertible, Sendable {
         switch kind {
         case .permission: advice = "目前无法读取本机短信。请为当前运行的 App（命令行使用者为终端）开启完全磁盘访问，退出并重新打开后再检查。即使系统开关已打开，也请重新进入该页面确认；更换新版后可能需要重新授权。"
         case .missingDatabase: advice = "没有找到本机短信数据库。请先打开「信息」App 并确认短信已同步到这台 Mac，再检查访问。"
-        case .cannotOpen: advice = "暂时无法打开本机短信数据库。请确认「信息」App 可正常使用；授权状态以实际读取结果为准。"
+        case .cannotOpen: advice = "暂时无法打开本机短信数据库。请确认「信息」App 可正常使用。刚安装或更新时，请检查完全磁盘访问并重新打开。"
         }
         return advice + " 路径：" + path + (detail.isEmpty ? "" : "；" + detail)
     }
@@ -23,19 +24,106 @@ public struct MessagesAccessError: Error, CustomStringConvertible, Sendable {
 public enum MessagesDatabase {
     public static var defaultPath:String { FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Messages/chat.db").path }
     public static func read(_ path:String) throws -> [Observation] {
+        try readInbound(path, cleanup: false) { row in
+            Observation(sender: row.sender, date: row.date, signature: row.text.flatMap(TextRules.signature),
+                        flagged: row.flagged, decodingFailed: row.decodingFailed)
+        }
+    }
+
+    public static func cleanupCandidates(_ path: String) throws -> [SMSCleanupCandidate] {
+        let candidates: [SMSCleanupCandidate] = try readInbound(path, cleanup: true) { row in
+            guard let text = row.text,
+                  var candidate = SMSCleanup.candidate(id: row.id, sender: row.sender, date: row.date, body: text) else { return nil }
+            if let guid = row.guid { candidate.identity = identity(guid: guid, text: text) }
+            return candidate
+        }
+        return candidates.sorted { ($0.date, $0.id) > ($1.date, $1.id) }
+    }
+
+    /// Rebuild the approved set from the live database inside one read-only transaction.
+    public static func deletionTargets(_ path: String, reviewed: [SMSCleanupCandidate]) throws -> [SMSDeletionTarget] {
+        let approved = Dictionary(grouping: reviewed.filter(\.supportsAutomation), by: \.id)
+        return try withReadOnlyDatabase(path) { db in
+            let targets: [SMSDeletionTarget] = try readInbound(db, cleanup: true) { row in
+                guard let entries = approved[row.id], entries.count == 1, let candidate = entries.first,
+                      let text = row.text, let guid = row.guid, !MessageText.normalized(text).isEmpty,
+                      candidate.identity == identity(guid: guid, text: text),
+                      candidate.sender == row.sender, candidate.date == row.date else { return nil }
+                return SMSDeletionTarget(candidate: candidate, message: text, searches: SMSCleanup.searches(for: candidate, body: text))
+            }
+            guard !targets.isEmpty else { return [] }
+            let wanted = Set(targets.map { MessageText.normalized($0.message) })
+            let counts = try activeBodyCounts(db, wanted: wanted)
+            return targets.filter { counts[MessageText.normalized($0.message)] == 1 }.sorted {
+                if $0.candidate.sender != $1.candidate.sender { return $0.candidate.sender < $1.candidate.sender }
+                return ($0.candidate.date, $0.candidate.id) > ($1.candidate.date, $1.candidate.id)
+            }
+        }
+    }
+
+    public static func deletionState(_ path: String, target: SMSDeletionTarget) throws -> SMSDeletionState {
+        guard let expected = target.candidate.identity else { return .changed }
+        return try withReadOnlyDatabase(path) { db in
+            let sql = """
+            SELECT m.guid,m.text,m.attributedBody,h.id,m.date,m.service,m.is_from_me,
+              EXISTS(SELECT 1 FROM chat_message_join c WHERE c.message_id=m.ROWID),
+              EXISTS(SELECT 1 FROM chat_recoverable_message_join r WHERE r.message_id=m.ROWID)
+            FROM message m JOIN handle h ON h.ROWID=m.handle_id WHERE m.ROWID=?1
+            """
+            var query: OpaquePointer?
+            guard sqlite3_prepare_v2(db, sql, -1, &query, nil) == SQLITE_OK else {
+                throw Failure("无法读取「最近删除」的短信状态。")
+            }
+            defer { sqlite3_finalize(query) }
+            sqlite3_bind_int64(query, 1, target.candidate.id)
+            guard sqlite3_step(query) == SQLITE_ROW,
+                  string(query, 0) == expected.guid, string(query, 3) == target.candidate.sender,
+                  date(from: sqlite3_column_double(query, 4)) == target.candidate.date,
+                  string(query, 5) == "SMS", sqlite3_column_int(query, 6) == 0 else { return .changed }
+            if sqlite3_column_int(query, 8) != 0 { return .recentlyDeleted }
+            guard sqlite3_column_int(query, 7) != 0, let text = body(query, text: 1, archive: 2).text,
+                  identity(guid: expected.guid, text: text) == expected else { return .changed }
+            return .active
+        }
+    }
+
+    private struct IncomingSMS {
+        let id: Int64
+        let sender: String
+        let date: Date
+        let text: String?
+        let flagged: Bool
+        let decodingFailed: Bool
+        let guid: String?
+    }
+
+    private static func readInbound<T>(_ path: String, cleanup: Bool, collect: (IncomingSMS) -> T?) throws -> [T] {
+        try withReadOnlyDatabase(path) { try readInbound($0, cleanup: cleanup, collect: collect) }
+    }
+
+    private static func withReadOnlyDatabase<T>(_ path: String, _ read: (OpaquePointer?) throws -> T) throws -> T {
         var db:OpaquePointer?
         guard sqlite3_open_v2(path,&db,SQLITE_OPEN_READONLY|SQLITE_OPEN_FULLMUTEX,nil)==SQLITE_OK else {
             let systemError = db.map { sqlite3_system_errno($0) } ?? errno
             let detail = db.map { String(cString: sqlite3_errmsg($0)) } ?? "无法打开文件"
             if db != nil {sqlite3_close(db)}
-            let kind: MessagesAccessError.Kind = (systemError == EACCES || systemError == EPERM) ? .permission
-                : systemError == ENOENT ? .missingDatabase : .cannotOpen
+            // Some SQLite builds return a generic open error when macOS denies access.
+            let descriptor = Darwin.open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
+            let fileError = descriptor < 0 ? errno : 0
+            if descriptor >= 0 { _ = Darwin.close(descriptor) }
+            let errors = [systemError, fileError]
+            let kind: MessagesAccessError.Kind = (errors.contains(EACCES) || errors.contains(EPERM)) ? .permission
+                : errors.contains(ENOENT) ? .missingDatabase : .cannotOpen
             throw MessagesAccessError(kind: kind, path: path, detail: detail)
         }
         defer {sqlite3_close(db)}
         sqlite3_busy_timeout(db,5000)
         guard sqlite3_exec(db,"PRAGMA query_only=ON; BEGIN",nil,nil,nil)==SQLITE_OK else {throw Failure("信息数据库正忙，请稍后重试。")}
         defer {sqlite3_exec(db,"ROLLBACK",nil,nil,nil)}
+        return try read(db)
+    }
+
+    private static func readInbound<T>(_ db: OpaquePointer?, cleanup: Bool, collect: (IncomingSMS) -> T?) throws -> [T] {
         func columns(_ table:String)->Set<String> {
             var q:OpaquePointer?;var names=Set<String>()
             guard sqlite3_prepare_v2(db,"PRAGMA table_info(\(table))",-1,&q,nil)==SQLITE_OK else {return names};defer{sqlite3_finalize(q)}
@@ -51,35 +139,89 @@ public enum MessagesDatabase {
         let filter=cols.contains("filter_action") ? "coalesce(m.filter_action,0)" : "0"
         let normal=cols.contains("associated_message_type") ? "AND coalesce(m.associated_message_type,0)=0" : ""
         let item=cols.contains("item_type") ? "AND coalesce(m.item_type,0)=0" : ""
+        let guid = cleanup && cols.contains("guid") && columns("chat_recoverable_message_join").contains("message_id")
+            ? "m.guid" : "NULL"
+        let cleanupFilters: String
+        if cleanup {
+            let textOnly = ["cache_has_attachments", "is_audio_message", "is_service_message"].filter(cols.contains)
+                .map { "AND coalesce(m.\($0),0)=0" }
+            let excluded = ["chat_recoverable_message_join", "recoverable_message_part", "message_attachment_join"]
+                .filter { columns($0).contains("message_id") }
+                .map { "AND NOT EXISTS(SELECT 1 FROM \($0) excluded WHERE excluded.message_id=m.ROWID)" }
+            cleanupFilters = (textOnly + excluded).joined(separator: " ")
+        } else {
+            cleanupFilters = ""
+        }
         let sql="""
-        SELECT h.id,m.date,m.text,m.attributedBody,\(spam),\(filter)
+        SELECT h.id,m.date,m.text,m.attributedBody,\(spam),\(filter),m.ROWID,\(guid)
         FROM message m JOIN handle h ON h.ROWID=m.handle_id
-        WHERE m.is_from_me=0 AND m.service='SMS' \(normal) \(item)
+        WHERE m.is_from_me=0 AND m.service='SMS' \(normal) \(item) \(cleanupFilters)
         AND EXISTS(SELECT 1 FROM chat_message_join j WHERE j.message_id=m.ROWID)
         ORDER BY m.ROWID
         """
         var query:OpaquePointer?
         guard sqlite3_prepare_v2(db,sql,-1,&query,nil)==SQLITE_OK else {throw Failure("读取短信失败：\(String(cString:sqlite3_errmsg(db)))")}
         defer {sqlite3_finalize(query)}
-        var rows=[Observation]();var step=sqlite3_step(query)
+        var rows=[T]();var step=sqlite3_step(query)
         while step==SQLITE_ROW {
             defer {step=sqlite3_step(query)}
-            guard let senderBytes=sqlite3_column_text(query,0) else {continue}
-            let sender=String(cString:senderBytes);guard TextRules.isSender(sender) else {continue}
+            guard let sender = string(query, 0) else { continue }
+            guard cleanup ? !sender.isEmpty : TextRules.isSender(sender) else { continue }
             let raw=sqlite3_column_double(query,1)
-            let date=Date(timeIntervalSinceReferenceDate:abs(raw)>1e12 ? raw/1e9 : raw)
-            var text=sqlite3_column_text(query,2).map{String(cString:$0)}
-            var failed=false
-            if text == nil || text!.isEmpty {
-                if let bytes=sqlite3_column_blob(query,3),sqlite3_column_bytes(query,3)>0 {
-                    let count=Int(sqlite3_column_bytes(query,3))
-                    text=count<=2*1024*1024 ? YPDecodeBody(Data(bytes:bytes,count:count)) : nil
-                    failed=text==nil
-                }
-            }
-            rows.append(Observation(sender:sender,date:date,signature:text.flatMap(TextRules.signature),flagged:sqlite3_column_int(query,4) != 0 || sqlite3_column_int(query,5)==2,decodingFailed:failed))
+            guard raw.isFinite else { continue }
+            let value = body(query, text: 2, archive: 3)
+            let row = IncomingSMS(id: sqlite3_column_int64(query,6), sender: sender, date: date(from: raw), text: value.text,
+                                  flagged: sqlite3_column_int(query,4) != 0 || sqlite3_column_int(query,5) == 2,
+                                  decodingFailed: value.failed, guid: string(query, 7))
+            if let result = collect(row) { rows.append(result) }
         }
         guard step==SQLITE_DONE else {throw Failure("短信读取中断，请重新扫描。")}
         return rows
+    }
+
+    private static func activeBodyCounts(_ db: OpaquePointer?, wanted: Set<String>) throws -> [String: Int] {
+        // Include every service and direction because Messages search spans them all.
+        let sql = """
+        SELECT m.text,m.attributedBody FROM message m
+        WHERE EXISTS(SELECT 1 FROM chat_message_join c WHERE c.message_id=m.ROWID)
+        """
+        var query: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &query, nil) == SQLITE_OK else {
+            throw Failure("无法核对短信正文是否唯一。")
+        }
+        defer { sqlite3_finalize(query) }
+        var counts = [String: Int]()
+        var step = sqlite3_step(query)
+        while step == SQLITE_ROW {
+            defer { step = sqlite3_step(query) }
+            guard let text = body(query, text: 0, archive: 1).text else { continue }
+            let normalized = MessageText.normalized(text)
+            if wanted.contains(normalized) { counts[normalized, default: 0] += 1 }
+        }
+        guard step == SQLITE_DONE else { throw Failure("短信重复检查中断。") }
+        return counts
+    }
+
+    private static func identity(guid: String, text: String) -> SMSMessageIdentity? {
+        guard !guid.isEmpty else { return nil }
+        return SMSMessageIdentity(guid: guid, digest: SHA256.hash(data: Data(text.utf8)))
+    }
+
+    private static func string(_ query: OpaquePointer?, _ column: Int32) -> String? {
+        sqlite3_column_text(query, column).map { String(cString: $0) }
+    }
+
+    private static func date(from raw: Double) -> Date {
+        Date(timeIntervalSinceReferenceDate: abs(raw) > 1e12 ? raw / 1e9 : raw)
+    }
+
+    private static func body(_ query: OpaquePointer?, text: Int32, archive: Int32) -> (text: String?, failed: Bool) {
+        let plain = string(query, text)
+        let count = Int(sqlite3_column_bytes(query, archive))
+        guard plain?.isEmpty != false, count > 0, let bytes = sqlite3_column_blob(query, archive) else {
+            return (plain, false)
+        }
+        let decoded = count <= 2 * 1024 * 1024 ? YPDecodeBody(Data(bytes: bytes, count: count)) : nil
+        return (decoded, decoded == nil)
     }
 }

@@ -158,6 +158,8 @@ import AppKit
         let m = model(); m.start(); try await finish(m)
         #expect(m.isDemo); #expect(m.canScan)
         m.scan(); try await finish(m); #expect(m.plan?.additions.count == 3); #expect(m.filter == "可添加")
+        #expect(m.plan?.additions.first { $0.sender == "10600000003" }?.requiresReview == true)
+        #expect(!m.selected.contains("10600000003"))
         m.selected = ["10600000001"]; m.apply(); try await finish(m)
         #expect(m.page == .history); #expect(m.plan == nil); #expect(m.records.first?.added == 1)
         m.undo(try #require(m.records.first)); try await finish(m)
@@ -199,6 +201,22 @@ import AppKit
         let m = model(); m.start(); try await finish(m); m.scan(); try await finish(m); m.apply(); try await finish(m)
         m.resetDemo(); try await finish(m); #expect(m.records.isEmpty); #expect(m.page == .prepare)
         m.scan(); try await finish(m); #expect(m.plan?.additions.count == 3)
+    }
+    @Test func simulatedCleanupChangesOnlySelectedCategoryAndSurvivesRescan() async throws {
+        let m = model()
+        m.start(); try await finish(m)
+        m.scanCleanup(); try await finish(m)
+        let initial = try #require(m.cleanupResults)
+        m.selectCleanupCategory(.verification)
+        m.selectVisibleCleanup()
+        let ids = Set(initial.filter { $0.category == .verification }.map(\.id))
+        #expect(!ids.isEmpty)
+        #expect(m.cleanupSelection == ids)
+        m.deleteReviewedMessages(); try await finish(m)
+        #expect(m.cleanupSelection.isEmpty)
+        m.scanCleanup(); try await finish(m)
+        #expect(m.cleanupResults?.map(\.id) == initial.filter { !ids.contains($0.id) }.map(\.id))
+        #expect(m.records.isEmpty)
     }
 }
 

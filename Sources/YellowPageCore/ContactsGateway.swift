@@ -72,6 +72,14 @@ public final class ContactsGateway: ContactRepository {
                phones: contact.phoneNumbers.map { Phone(id: $0.identifier, label: $0.label, value: $0.value.stringValue) })
     }
     public func replacePhones(of expected: Person, with phones: [Phone]) throws -> Person {
+        let existingFields = Dictionary(expected.phones.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        guard Set(phones.map(\.id)).count == phones.count, phones.allSatisfy({ phone in
+            if let old = existingFields[phone.id] {
+                return old == phone || (old.value == phone.value
+                    && (TextRules.isSender(phone.value) || NumberLabels.serviceNumber(phone.value) != nil))
+            }
+            return phone.id.hasPrefix("new:") && TextRules.isSender(phone.value)
+        }) else { throw Failure("无效的号码变更。") }
         try authorize()
         guard let current = try people().first(where: { $0.id == expected.id }), current == expected else {
             throw Failure("写入前联系人发生变化：\(expected.organization)。请重新扫描。")
@@ -89,8 +97,7 @@ public final class ContactsGateway: ContactRepository {
             let existing = Dictionary(uniqueKeysWithValues: found.phoneNumbers.map { ($0.identifier, $0) })
             editable.phoneNumbers = try phones.map { phone in
                 if let old = existing[phone.id] {
-                    guard old.value.stringValue == phone.value, (old.label ?? "") == (phone.label ?? "") else { throw Failure("禁止修改已有号码。") }
-                    return old
+                    return (old.label ?? "") == (phone.label ?? "") ? old : old.settingLabel(phone.label)
                 }
                 guard phone.id.hasPrefix("new:"), TextRules.isSender(phone.value) else { throw Failure("无效的新号码。") }
                 return CNLabeledValue(label: phone.label, value: CNPhoneNumber(stringValue: phone.value))
@@ -154,14 +161,20 @@ public enum ContactsScript {
             lines.append("if value of item 1 of matchingPhones is not \(literal(phone.value)) then error \"号码内容已变化。\"")
             // Contacts.app presents empty labels as a localized title such as 电话;
             // CNContact returns the raw empty string. Comparing those creates a false conflict.
-            // We append/remove fields only: old labels are never rewritten. Nonempty labels,
-            // all values/IDs/counts, and the CN snapshot remain protected.
+            // Nonempty labels, all values/IDs/counts, and the CN snapshot remain protected.
             if let label = phone.label, !label.isEmpty {
                 lines.append("if label of item 1 of matchingPhones is not \(literal(label)) then error \"号码标签已变化。\"")
             }
         }
         for old in expected.phones where !phones.contains(where: { $0.id == old.id }) {
             lines.append("delete (every phone of targetCard whose id is \(literal(old.id)))")
+        }
+        for old in expected.phones {
+            if let replacement = phones.first(where: { $0.id == old.id }), replacement != old {
+                lines.append("set matchingPhones to every phone of targetCard whose id is \(literal(old.id))")
+                let label = replacement.label.map(literal) ?? "missing value"
+                lines.append("set label of item 1 of matchingPhones to \(label)")
+            }
         }
         for phone in phones where phone.id.hasPrefix("new:") {
             lines.append("make new phone at end of phones of targetCard with properties {label:\(literal(phone.label ?? "短信")), value:\(literal(phone.value))}")
@@ -170,14 +183,20 @@ public enum ContactsScript {
         return lines.joined(separator: "\n")
     }
     static func replacePhones(of expected: Person, with phones: [Phone]) throws {
-        guard phones.allSatisfy({ phone in expected.phones.contains(phone) || (phone.id.hasPrefix("new:") && TextRules.isSender(phone.value)) }) else { throw Failure("无效的号码变更。") }
         try ContactsAppStartup.ensureRunning()
         _ = try execute(replacementScript(expected, phones: phones))
     }
 }
 
-public enum VCardCatalog {
+public struct VCardCatalog {
+    let organizations: [String]
+    let servicePhones: [CatalogPhone]
+
     public static func names(at path: String) throws -> [String] {
+        try read(at: path).organizations
+    }
+
+    static func read(at path: String) throws -> VCardCatalog {
         let url = URL(fileURLWithPath: path)
         var directory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: path, isDirectory: &directory) else { throw Failure("找不到 vCards 文件或目录：\(path)") }
@@ -195,20 +214,38 @@ public enum VCardCatalog {
         }
         guard !files.isEmpty else { throw Failure("没有找到 .vcf 文件。请选择官方 Releases 的 archive.zip 解压目录，而不是源码 data 目录。") }
         var names = Set<String>()
+        var phones = [CatalogPhone]()
         for file in files {
             let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
             guard size <= 100 * 1024 * 1024 else { throw Failure("vCard 文件过大：\(file.lastPathComponent)") }
-            let data = try Data(contentsOf: file)
-            let cards: [CNContact]
-            do { cards = try CNContactVCardSerialization.contacts(with: data) }
-            catch { throw Failure("无法解析 \(file.lastPathComponent)。请重新下载黄页；这次扫描未修改通讯录。") }
-            guard !cards.isEmpty else { throw Failure("\(file.lastPathComponent) 中没有有效名片，请重新下载或选择黄页资料。") }
-            for contact in cards {
-                let name = contact.organizationName.trimmingCharacters(in: .whitespacesAndNewlines)
+            for card in try cards(in: Data(contentsOf: file), fileName: file.lastPathComponent) {
+                let name = organization(of: card)
                 if !name.isEmpty { names.insert(name) }
+                for phone in card.phoneNumbers {
+                    guard let number = NumberLabels.serviceNumber(phone.value.stringValue) else { continue }
+                    phones.append(CatalogPhone(organization: name, number: number, label: phone.label))
+                }
             }
         }
         guard !names.isEmpty else { throw Failure("模板中没有公司名称（ORG），无法安全匹配。") }
-        return names.sorted()
+        return VCardCatalog(organizations: names.sorted(), servicePhones: phones)
+    }
+
+    static func names(in data: Data, fileName: String) throws -> [String] {
+        let names = try cards(in: data, fileName: fileName).map(organization(of:)).filter { !$0.isEmpty }
+        guard !names.isEmpty else { throw Failure("模板中没有公司名称（ORG），无法安全匹配。") }
+        return Set(names).sorted()
+    }
+
+    private static func organization(of contact: CNContact) -> String {
+        contact.organizationName.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func cards(in data: Data, fileName: String) throws -> [CNContact] {
+        let cards: [CNContact]
+        do { cards = try CNContactVCardSerialization.contacts(with: data) }
+        catch { throw Failure("无法解析 \(fileName)。请重新下载黄页或选择本地资料。") }
+        guard !cards.isEmpty else { throw Failure("\(fileName) 中没有有效名片。") }
+        return cards
     }
 }

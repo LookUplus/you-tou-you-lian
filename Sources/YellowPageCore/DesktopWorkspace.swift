@@ -11,6 +11,7 @@ public struct WorkspaceRecord: Identifiable {
     public let path: String
     public let date: Date
     public let added: Int
+    public let relabeled: Int
     public let pending: Int
     public let notApplied: Int
     public let present: Int
@@ -49,25 +50,47 @@ public final class DesktopWorkspace {
         return try MessagesDatabase.read(MessagesDatabase.defaultPath).count
     }
 
+    public func cleanupCandidates() throws -> [SMSCleanupCandidate] {
+        if mode == .personal { return try MessagesDatabase.cleanupCandidates(MessagesDatabase.defaultPath) }
+        let examples = [
+            ("10600000011", "【示例驿站】快递已到站，取件码为 2-4-1234，请到驿站取件。"),
+            ("10600000012", "【示例柜】包裹已放入快递柜，请凭 4-5678 到快递柜取件。"),
+            ("10600000013", "【示例出行】您的登录验证码是 123456，5 分钟内有效。"),
+            ("10600000014", "【示例快递】654321 为您的验证码，请勿转发。"),
+            ("10600000015", "【示例商店】周末限时优惠，领券立减 20 元。回T退订。"),
+            ("10600000016", "【示例商城】会员特惠，满 100 元立减 20 元，回复TD退订。")
+        ]
+        let now = Date()
+        return examples.enumerated().compactMap { index, example in
+            SMSCleanup.candidate(id: Int64(index + 1), sender: example.0,
+                                 date: now.addingTimeInterval(-Double(index + 1) * 86400), body: example.1)
+        }
+    }
+
     public func scan(template: String?, container: String, since: Date) throws -> Plan {
         guard since <= Date() else { throw Failure("开始日期不能晚于今天。") }
         if mode == .demo {
             guard container == "demo" else { throw Failure("演示模式只能使用演示通讯录。") }
             return try Planner.make(observations: observations, people: demo.people(),
                 config: ScanConfiguration(database: "demo", since: since, container: "demo",
-                    catalogNames: ["示例银行", "示例快递", "示例出行", "示例商店"]))
+                    catalogNames: ["示例银行", "示例快递", "示例出行", "示例商店"], useLocalHistory: true,
+                    catalogPhones: [
+                        CatalogPhone(organization: "示例银行", number: "95000", label: "信用卡客服"),
+                        CatalogPhone(organization: "示例快递", number: "4000000001", label: "寄件服务")
+                    ]))
         }
         guard let template else { throw Failure("请先选择 vCards 的 .vcf 文件或解压后的文件夹。") }
-        let names = try VCardCatalog.names(at: template)
+        let catalog = try VCardCatalog.read(at: template)
         let gateway = ContactsGateway()
         guard try gateway.containers().contains(where: { $0.id == container }) else { throw Failure("请重新选择通讯录账户。") }
         return try Planner.make(observations: MessagesDatabase.read(MessagesDatabase.defaultPath), people: gateway.people(),
-            config: ScanConfiguration(database: MessagesDatabase.defaultPath, since: since, container: container, catalogNames: names))
+            config: ScanConfiguration(database: MessagesDatabase.defaultPath, since: since, container: container,
+                catalogNames: catalog.organizations, useLocalHistory: true, catalogPhones: catalog.servicePhones))
     }
 
     public func apply(plan: Plan, selected: Set<String>, writer: String) throws -> Journal {
-        guard !selected.isEmpty, selected.isSubset(of: Set(plan.additions.map(\.sender))) else {
-            throw Failure("请选择预览中可以添加的号码，不能添加被跳过的号码。")
+        guard !selected.isEmpty, selected.isSubset(of: Set(plan.changes.map(\.sender))) else {
+            throw Failure("请在预览中勾选要添加的号码或要更新的标签。")
         }
         guard ["automatic", "native", "contacts-app"].contains(writer) else { throw Failure("未知的保存方式。") }
         let repository: ContactRepository
@@ -94,13 +117,13 @@ public final class DesktopWorkspace {
         let people = try repository.people()
         let refreshed = try Planner.make(observations: currentObservations, people: people, config: plan.configuration)
         var chosen = plan
-        chosen.decisions = plan.decisions.filter { $0.status != .add || selected.contains($0.sender) }
-        let additions = try Planner.validateForApply(chosen, refreshed: refreshed, people: people)
-        guard !additions.isEmpty else { throw Failure("这些号码已经保存，请重新扫描。") }
+        chosen.decisions = plan.decisions.filter { !$0.isChange || selected.contains($0.sender) }
+        let changes = try Planner.validateForApply(chosen, refreshed: refreshed, people: people)
+        guard !changes.isEmpty else { throw Failure("这些号码已经保存，请重新扫描。") }
         try FileManager.default.createDirectory(at: runsDirectory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let path = runsDirectory.appendingPathComponent(UUID().uuidString + ".journal.json").path
         lastJournalPath = path
-        return try MutationEngine.apply(additions, plan: chosen, repository: repository, writer: actualWriter, journalPath: path)
+        return try MutationEngine.apply(changes, plan: chosen, repository: repository, writer: actualWriter, journalPath: path)
     }
 
     public func undo(path: String) throws -> Journal {
@@ -135,7 +158,7 @@ public final class DesktopWorkspace {
             do {
                 guard try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else { continue }
                 var journal = try JSONFile.read(Journal.self, from: url.path)
-                guard journal.version == 1, journal.entries.allSatisfy({ ["prepared", "applied", "undone", "notApplied", "verifiedPresent"].contains($0.state) }),
+                guard journal.hasSupportedVersion, journal.entries.allSatisfy({ ["prepared", "applied", "undone", "notApplied", "verifiedPresent"].contains($0.state) }),
                       (mode == .demo ? journal.writer == "demo" : ["native", "contacts-app"].contains(journal.writer)) else {
                     throw Failure("不支持的记录版本或来源")
                 }
@@ -145,6 +168,7 @@ public final class DesktopWorkspace {
                 }
                 records.append(WorkspaceRecord(path: url.path, date: journal.createdAt,
                     added: journal.entries.filter { $0.state == "applied" }.reduce(0) { $0 + $1.added.count },
+                    relabeled: journal.entries.filter { $0.state == "applied" }.reduce(0) { $0 + ($1.labelEdits?.count ?? 0) },
                     pending: journal.entries.filter { $0.state == "prepared" }.count,
                     notApplied: journal.entries.filter { $0.state == "notApplied" }.count,
                     present: journal.entries.filter { $0.state == "verifiedPresent" }.count,
@@ -166,8 +190,8 @@ public final class DesktopWorkspace {
         return [
             Observation(sender: "10600000001", date: now, signature: "示例银行"),
             Observation(sender: "10600000002", date: now, signature: "示例快递"),
-            Observation(sender: "10600000003", date: now, signature: "示例出行"),
-            Observation(sender: "10600000004", date: now, signature: "示例银行"),
+            Observation(sender: "10600000003", date: now, signature: "示例银行会员"),
+            Observation(sender: "10600000004", date: now, signature: "示例银行会员"),
             Observation(sender: "10600000005", date: now, signature: "示例银行"),
             Observation(sender: "10600000005", date: now, signature: "示例商店"),
             Observation(sender: "10600000006", date: now, signature: "未收录品牌"),
@@ -177,8 +201,11 @@ public final class DesktopWorkspace {
 
 private final class DemoContacts: ContactRepository {
     private var records = [
-        Person(id: "demo-bank", container: "demo", organization: "示例银行", phones: [Phone(id: "saved", value: "10600000004")]),
-        Person(id: "demo-delivery", container: "demo", organization: "示例快递"),
+        Person(id: "demo-bank", container: "demo", organization: "示例银行", phones: [
+            Phone(id: "saved", value: "10600000004"), Phone(id: "bank-line", label: "工作", value: "95000")
+        ]),
+        Person(id: "demo-delivery", container: "demo", organization: "示例快递",
+               phones: [Phone(id: "delivery-line", label: "电话", value: "400-000-0001")]),
         Person(id: "demo-travel", container: "demo", organization: "示例出行")]
     func people() throws -> [Person] { records }
     func replacePhones(of expected: Person, with phones: [Phone]) throws -> Person {

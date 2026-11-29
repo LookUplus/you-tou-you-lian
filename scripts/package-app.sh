@@ -4,7 +4,7 @@ YELLOWPAGE_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$YELLOWPAGE_ROOT"
 YELLOWPAGE_VERSION=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' App/Info.plist)
 YELLOWPAGE_OUTPUT="${1:-$YELLOWPAGE_ROOT/dist/release}"
-YELLOWPAGE_FOLDER="$YELLOWPAGE_OUTPUT/有头有脸-$YELLOWPAGE_VERSION-图形试用版"
+YELLOWPAGE_FOLDER="$YELLOWPAGE_OUTPUT/有头有脸-$YELLOWPAGE_VERSION-图形版"
 mkdir -p "$YELLOWPAGE_FOLDER"
 bash scripts/build-app.sh
 # Avoid carrying obsolete resources into the release; copy only the current signed bundle.

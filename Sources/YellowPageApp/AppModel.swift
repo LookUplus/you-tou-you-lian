@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import ApplicationServices
 import YellowPageCore
 
 // Injectable read boundaries let permission recovery be tested without changing system settings.
@@ -22,10 +23,18 @@ actor WorkspaceWorker {
         self.mode = mode; self.readers = readers
         workspace = DesktopWorkspace(mode: mode, baseDirectory: baseDirectory)
     }
+    func cachedCatalog(_ catalog: OfficialCatalog) throws -> Int { try catalog.cached() }
     func validateTemplate(_ path: String) throws -> Int { try VCardCatalog.names(at: path).count }
     func historyWarnings() -> [String] { workspace.historyWarnings }
     func accounts() throws -> [WorkspaceAccount] { if mode == .personal, let read = readers.accounts { return try read() }; return try workspace.accounts() }
     func checkMessages() throws -> Int { if mode == .personal, let read = readers.messages { return try read() }; return try workspace.checkMessages() }
+    func cleanupCandidates() throws -> [SMSCleanupCandidate] { try workspace.cleanupCandidates() }
+    func deletionTargets(_ selected: [SMSCleanupCandidate]) throws -> [SMSDeletionTarget] {
+        try MessagesDatabase.deletionTargets(MessagesDatabase.defaultPath, reviewed: selected)
+    }
+    func deletionState(_ target: SMSDeletionTarget) throws -> SMSDeletionState {
+        try MessagesDatabase.deletionState(MessagesDatabase.defaultPath, target: target)
+    }
     func scan(template: String?, container: String, since: Date) throws -> Plan { try workspace.scan(template: template, container: container, since: since) }
     func apply(plan: Plan, selected: Set<String>, writer: String) throws -> Journal { try workspace.apply(plan: plan, selected: selected, writer: writer) }
     func undo(_ path: String) throws -> Journal { try workspace.undo(path: path) }
@@ -35,10 +44,15 @@ actor WorkspaceWorker {
 }
 
 enum Page: String, CaseIterable, Identifiable {
-    case prepare = "准备资料", review = "核对号码", history = "操作记录"
+    case prepare = "准备资料", review = "核对号码", cleanup = "短信清理", history = "操作记录"
     var id: String { rawValue }
     var symbol: String {
-        switch self { case .prepare: return "folder"; case .review: return "checklist"; case .history: return "clock.arrow.circlepath" }
+        switch self {
+        case .prepare: return "folder"
+        case .review: return "checklist"
+        case .cleanup: return "text.bubble"
+        case .history: return "clock.arrow.circlepath"
+        }
     }
 }
 
@@ -52,7 +66,9 @@ enum Page: String, CaseIterable, Identifiable {
     @Published var accountID = ""
     @Published var template: URL?
     @Published var templateCount = 0
-    @Published var templateStatus = "请先选择黄页资料"
+    @Published var templateStatus = "正在准备 vCards 黄页…"
+    @Published private(set) var usingOfficialCatalog = true
+    @Published private(set) var downloadingCatalog = false
     @Published var historyWarning = ""
     @Published var choosingTemplate = false
     @Published var errorDetails = ""
@@ -70,19 +86,35 @@ enum Page: String, CaseIterable, Identifiable {
     @Published private(set) var messageState: AccessCheckState = .unchecked
     @Published private(set) var contactState: AccessCheckState = .unchecked
     @Published var filter = "全部"
+    @Published var search = ""
+    @Published private(set) var cleanupResults: [SMSCleanupCandidate]?
+    @Published var cleanupCategory = SMSCleanupCategory.pickup
+    @Published var cleanupQuery = ""
+    @Published var cleanupSelection = Set<Int64>()
+    @Published var confirmCleanup = false
+    @Published private(set) var cleanupRunning = false
+    @Published private(set) var cleanupProgress: (current: Int, total: Int)?
+    @Published private(set) var stopCleanupRequested = false
+    @Published private(set) var automationAccess = MessagesAutomation.trusted
+    @Published private(set) var cleanupNotice = ""
+    private var demoRemoved = Set<Int64>()
     private var worker: WorkspaceWorker
     private let defaults: UserDefaults
     private let baseDirectory: URL?
     private let restoreAccountsOnStart: Bool
     private let readers: PreparationReaders
+    private let officialCatalog: OfficialCatalog
+    private var checkedOfficialThisSession = false
     private var preferences: DesktopPreferences
     private var started = false
 
     init(defaults: UserDefaults = .standard, baseDirectory: URL? = nil, restoreAccountsOnStart: Bool = true, readers: PreparationReaders = PreparationReaders()) {
         self.defaults = defaults; self.baseDirectory = baseDirectory; self.restoreAccountsOnStart = restoreAccountsOnStart; self.readers = readers
+        officialCatalog = OfficialCatalog(directory: baseDirectory?.appendingPathComponent("Catalog"))
         preferences = DesktopPreferences.load(from: defaults)
         let mode = WorkspaceMode(rawValue: preferences.mode) ?? .demo
         self.mode = mode
+        usingOfficialCatalog = preferences.templatePath == nil
         template = preferences.templatePath.map { URL(fileURLWithPath: $0) }
         accountID = mode == .personal ? preferences.accountID : ""
         limitDate = preferences.limitDate; since = preferences.since
@@ -91,7 +123,7 @@ enum Page: String, CaseIterable, Identifiable {
     func savePreferences() {
         preferences.mode = mode.rawValue
         if !isDemo {
-            preferences.templatePath = template?.path; preferences.accountID = accountID
+            preferences.templatePath = usingOfficialCatalog ? nil : template?.path; preferences.accountID = accountID
             preferences.limitDate = limitDate; preferences.since = since
         }
         preferences.save(to: defaults)
@@ -122,7 +154,7 @@ enum Page: String, CaseIterable, Identifiable {
 
     var isDemo: Bool { mode == .demo }
     var canScan: Bool {
-        !busy && !choosingTemplate && accounts.contains { $0.id == accountID }
+        !busy && !choosingTemplate && (isDemo || !usingOfficialCatalog || !downloadingCatalog) && accounts.contains { $0.id == accountID }
             && (isDemo || (templateCount > 0 && messageState.isAvailable && contactState.isAvailable))
     }
     var rows: [Decision] {
@@ -130,13 +162,58 @@ enum Page: String, CaseIterable, Identifiable {
         return plan.decisions.filter {
             switch filter {
             case "可添加": return $0.status == .add
+            case "标签建议": return $0.status == .relabel
+            case "待核对": return $0.status == .add && $0.requiresReview == true
             case "已保存": return $0.status == .alreadySaved
-            case "已跳过": return $0.status != .add && $0.status != .alreadySaved
+            case "已跳过": return !$0.isChange && $0.status != .alreadySaved
             default: return true
             }
         }
     }
     var targetName: String { accounts.first { $0.id == accountID }?.name ?? "未选择账户" }
+    var cleanupRows: [SMSCleanupCandidate] {
+        let query = cleanupQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (cleanupResults ?? []).filter { row in
+            row.category == cleanupCategory && (query.isEmpty || [row.sender, row.signature ?? "", row.preview]
+                .contains { $0.localizedCaseInsensitiveContains(query) })
+        }
+    }
+    var cleanupTerms: [String] {
+        let counts = Dictionary(grouping: cleanupRows, by: \.searchTerm)
+        return counts.keys.sorted { left, right in
+            let leftCount = counts[left]?.count ?? 0
+            let rightCount = counts[right]?.count ?? 0
+            return leftCount == rightCount ? left < right : leftCount > rightCount
+        }
+    }
+    var reviewedCleanup: [SMSCleanupCandidate] {
+        (cleanupResults ?? []).filter { $0.category == cleanupCategory && cleanupSelection.contains($0.id)
+            && (isDemo || $0.supportsAutomation) }
+    }
+
+    var canDeleteReviewed: Bool { !busy && !reviewedCleanup.isEmpty && (isDemo || automationAccess) }
+
+    func selectCleanupCategory(_ category: SMSCleanupCategory) {
+        guard cleanupCategory != category else { return }
+        cleanupCategory = category
+        cleanupSelection = []
+    }
+
+    func selectVisibleCleanup() {
+        cleanupSelection.formUnion(cleanupRows.filter { isDemo || $0.supportsAutomation }.map(\.id))
+    }
+    var selectedChanges: (added: Int, relabeled: Int) {
+        guard let plan else { return (0, 0) }
+        return (plan.additions.filter { selected.contains($0.sender) }.count,
+                plan.labelSuggestions.filter { selected.contains($0.sender) }.count)
+    }
+
+    static func changeSummary(added: Int, relabeled: Int) -> String {
+        var parts = [String]()
+        if added > 0 { parts.append("新增 \(added) 个号码") }
+        if relabeled > 0 { parts.append("更新 \(relabeled) 个标签") }
+        return parts.joined(separator: "、")
+    }
 
     func perform(_ description: String, _ body: @escaping @MainActor () async throws -> Void) {
         guard !busy else { return }
@@ -160,7 +237,7 @@ enum Page: String, CaseIterable, Identifiable {
             if self.isDemo { try await self.readAccounts() }
             else {
                 if let template = self.template {
-                    do { self.templateCount = try await self.worker.validateTemplate(template.path); self.templateStatus = "已识别 \(self.templateCount) 家企业" }
+                    do { self.templateCount = try await self.worker.validateTemplate(template.path); if !self.usingOfficialCatalog { self.templateStatus = "已识别 \(self.templateCount) 家企业" } }
                     catch { self.templateCount = 0; self.templateStatus = DesktopError.message(error) }
                 }
                 // Previously granted access can be restored silently; first-run authorization is explicit.
@@ -171,6 +248,9 @@ enum Page: String, CaseIterable, Identifiable {
                 }
             }
             try await self.readHistory()
+        }
+        if !isDemo && usingOfficialCatalog && !checkedOfficialThisSession {
+            refreshOfficialCatalog()
         }
     }
     private func readAccounts() async throws {
@@ -196,7 +276,9 @@ enum Page: String, CaseIterable, Identifiable {
         guard !busy, !choosingTemplate, mode != newMode else { return }
         savePreferences()
         mode = newMode; worker = WorkspaceWorker(mode: newMode, baseDirectory: baseDirectory, readers: readers)
-        plan = nil; selected = []; accounts = []; accountID = ""; records = []; error = nil
+        plan = nil; selected = []; search = ""; accounts = []; accountID = ""; records = []; error = nil
+        cleanupResults = nil; cleanupCategory = .pickup; cleanupQuery = ""; cleanupNotice = ""; cleanupSelection = []
+        demoRemoved = []
         historyWarning = ""; messageState = .unchecked; contactState = .unchecked; page = .prepare; writer = "automatic"
         limitDate = isDemo ? false : preferences.limitDate
         if !isDemo { accountID = preferences.accountID }
@@ -219,7 +301,7 @@ enum Page: String, CaseIterable, Identifiable {
         perform("检查短信访问…") { await self.refreshMessages() }
     }
     func invalidateMessageAccess() {
-        messageState = .unchecked; invalidate()
+        messageState = .unchecked; cleanupResults = nil; cleanupNotice = ""; cleanupSelection = []; invalidate()
     }
     func invalidateContactAccess() {
         accounts = []; contactState = .unchecked; invalidate()
@@ -243,15 +325,188 @@ enum Page: String, CaseIterable, Identifiable {
             }
         }
     }
+    func useOfficialCatalog() {
+        guard !busy, !isDemo else { return }
+        if !usingOfficialCatalog {
+            usingOfficialCatalog = true
+            template = nil
+            templateCount = 0
+            invalidate()
+        }
+        refreshOfficialCatalog()
+    }
+
+    private func refreshOfficialCatalog() {
+        guard !downloadingCatalog else { return }
+        checkedOfficialThisSession = true
+        downloadingCatalog = true
+        templateStatus = "正在检查 GitHub 最新黄页…"
+        let catalog = officialCatalog
+        Task {
+            defer { self.downloadingCatalog = false }
+            let cached = try? await self.worker.cachedCatalog(catalog)
+            var count = cached
+            var status = ""
+            do {
+                count = try await catalog.update()
+                status = "已获取最新官方黄页 · \(count ?? 0) 家企业"
+            } catch {
+                status = cached.map { "在线更新失败，使用上次缓存 · \($0) 家企业" }
+                    ?? "暂时无法下载官方黄页。可以重试或选择本地资料。"
+            }
+            guard !self.isDemo else { self.checkedOfficialThisSession = false; return }
+            guard self.usingOfficialCatalog else { return }
+            self.template = count == nil ? nil : catalog.file
+            self.templateCount = count ?? 0
+            self.templateStatus = status
+            self.invalidate()
+        }
+    }
+
     func selectTemplate(_ url: URL) {
         guard !busy, !isDemo else { return }
-        template = url; templateCount = 0; invalidate(); savePreferences()
+        usingOfficialCatalog = false
+        template = url; templateCount = 0; invalidate()
         perform("检查黄页资料…") {
             do { self.templateCount = try await self.worker.validateTemplate(url.path); self.templateStatus = "已识别 \(self.templateCount) 家企业" }
             catch { self.templateStatus = DesktopError.message(error); throw error }
         }
     }
-    func invalidate() { plan = nil; selected = []; savePreferences() }
+    func invalidate() { plan = nil; selected = []; search = ""; savePreferences() }
+
+    func scanCleanup() {
+        guard !choosingTemplate else { return }
+        perform("正在按短信内容归类…") {
+            self.cleanupResults = nil
+            self.cleanupNotice = ""
+            self.cleanupSelection = []
+            let results = try await self.worker.cleanupCandidates().filter { !self.isDemo || !self.demoRemoved.contains($0.id) }
+            self.cleanupResults = results
+            if !results.contains(where: { $0.category == self.cleanupCategory }), let first = results.first {
+                self.cleanupCategory = first.category
+            }
+            self.cleanupNotice = results.isEmpty ? "没有找到符合规则的短信。" : "共找到 \(results.count) 条，按类别查看。"
+        }
+    }
+
+    func refreshAutomationAccess() { automationAccess = MessagesAutomation.trusted }
+
+    func requestAutomationAccess() {
+        guard !busy, !isDemo else { return }
+        let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+        automationAccess = AXIsProcessTrustedWithOptions(options)
+        if !automationAccess { settings("Privacy_Accessibility") }
+    }
+
+    func previewCleanupLocation() {
+        guard automationAccess, !isDemo, !busy else { return }
+        let candidates = Array(cleanupRows.filter(\.supportsAutomation).prefix(6))
+        perform("正在验证短信定位…") {
+            let targets = try await self.worker.deletionTargets(candidates)
+            guard !targets.isEmpty else { self.cleanupNotice = "这组没有可唯一定位的短信。"; return }
+            let automation = try await self.openMessagesAutomation()
+            defer { automation.clearSearch(); self.returnFromMessages() }
+            for target in targets {
+                if try await automation.checkLocation(target) {
+                    self.cleanupNotice = "定位成功，已核对这条短信的系统删除操作。"
+                    return
+                }
+            }
+            self.cleanupNotice = automation.locationFailure
+        }
+    }
+
+    func stopCleanup() {
+        guard cleanupRunning else { return }
+        stopCleanupRequested = true
+        activity = "正在停止清理…"
+    }
+
+    func deleteReviewedMessages() {
+        guard canDeleteReviewed else { return }
+        let reviewed = reviewedCleanup
+        cleanupRunning = true
+        mutating = true
+        stopCleanupRequested = false
+        perform("正在核对所选短信…") {
+            defer {
+                self.cleanupRunning = false
+                self.cleanupProgress = nil
+                self.stopCleanupRequested = false
+                self.mutating = false
+            }
+            if self.isDemo {
+                let removed = Set(reviewed.map(\.id))
+                self.demoRemoved.formUnion(removed)
+                self.cleanupResults?.removeAll { removed.contains($0.id) }
+                self.cleanupSelection.subtract(removed)
+                self.cleanupNotice = "演示已移除 \(removed.count) 条短信。"
+                return
+            }
+            let targets = try await self.worker.deletionTargets(reviewed)
+            guard !targets.isEmpty else { self.cleanupNotice = "这批短信的内容有变化或重复。请重新扫描。"; return }
+            let automation = try await self.openMessagesAutomation()
+            defer { automation.clearSearch(); self.returnFromMessages() }
+            let state: (SMSDeletionTarget) async throws -> SMSDeletionState = { try await self.worker.deletionState($0) }
+            let shouldStop = { self.stopCleanupRequested }
+            let result = await MessageBatch.run(
+                targets: targets,
+                state: state,
+                move: { target in
+                    try await automation.moveToRecentlyDeleted(target, state: { try await state(target) }, shouldStop: shouldStop)
+                },
+                shouldStop: shouldStop,
+                progress: { current, total in
+                    self.cleanupProgress = (current, total)
+                    self.activity = "正在处理第 \(current) / \(total) 条短信…"
+                }
+            )
+            self.cleanupResults?.removeAll { result.removed.contains($0.id) }
+            self.cleanupSelection.subtract(result.removed)
+            let skipped = reviewed.count - targets.count + result.skipped
+            var summary = "已移到「最近删除」\(result.removed.count) 条。"
+            if skipped > 0 { summary += " 跳过 \(skipped) 条无法核对的短信。" }
+            if let reason = result.stopped {
+                summary += " 还有 \(reviewed.count - result.removed.count) 条待处理。\(reason)"
+            }
+            self.cleanupNotice = summary
+        }
+    }
+
+    private func openMessagesAutomation() async throws -> MessagesAutomation {
+        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: MessagesAutomation.bundleID) else {
+            throw Failure("找不到 macOS「信息」App。")
+        }
+        let app = try await NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
+        let automation = try MessagesAutomation(process: app)
+        try await automation.ready()
+        return automation
+    }
+
+    private func returnFromMessages() {
+        if NSWorkspace.shared.frontmostApplication?.bundleIdentifier == MessagesAutomation.bundleID {
+            NSApplication.shared.activate(ignoringOtherApps: true)
+        }
+    }
+
+    func openCleanupSearch(_ term: String) {
+        guard !busy, !term.isEmpty else { return }
+        if isDemo {
+            cleanupNotice = "查找词「\(term)」。实际清理时在「信息」里按 ⌘F 粘贴。"
+            return
+        }
+        perform("正在打开「信息」…") {
+            guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.MobileSMS") else {
+                throw Failure("找不到 macOS「信息」App。")
+            }
+            let clipboard = NSPasteboard.general
+            clipboard.clearContents()
+            clipboard.setString(term, forType: .string)
+            _ = try await NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
+            self.cleanupNotice = "已拷贝「\(term)」，在「信息」中按 ⌘F 粘贴。"
+        }
+    }
+
     func scan() {
         guard canScan else { notice = preparationHint; return }
         perform("正在读取和匹配短信…") {
@@ -269,23 +524,27 @@ enum Page: String, CaseIterable, Identifiable {
             }
             let plan = try await self.worker.scan(template: self.template?.path, container: self.accountID,
                 since: self.limitDate ? Calendar.current.startOfDay(for: self.since) : Date(timeIntervalSince1970: 0))
-            self.plan = plan; self.selected = Set(plan.additions.map(\.sender)); self.filter = plan.additions.isEmpty ? "全部" : "可添加"
+            self.plan = plan
+            self.selected = Set(plan.additions.filter { $0.requiresReview != true }.map(\.sender))
+            self.filter = !plan.additions.isEmpty ? "可添加" : (plan.labelSuggestions.isEmpty ? "全部" : "标签建议")
             self.page = .review
-            self.notice = plan.additions.isEmpty ? "本次没有需要补充的号码，可以查看已保存和跳过的原因。" : "已找到 \(plan.additions.count) 个可添加号码，请核对企业和号码。"
+            self.notice = plan.changes.isEmpty ? "这次没有新的号码或标签建议。" : "核对后勾选要保存的变更。"
         }
     }
     func apply() {
         guard !busy, let plan, !selected.isEmpty else { return }
         mutating = true
         let selection = selected
-        perform(self.isDemo ? "正在模拟添加…" : "正在添加号码…") {
+        perform(self.isDemo ? "正在模拟保存…" : "正在保存变更…") {
             defer { self.invalidate(); self.mutating = false }
             do {
                 let journal = try await self.worker.apply(plan: plan, selected: selection, writer: self.writer)
-                let count = journal.entries.reduce(0) { $0 + $1.added.count }
-                self.notice = self.isDemo ? "演示完成：已在虚构名片里添加 \(count) 个号码。可以撤销，或重置后重新录制。" : "已保存 \(count) 个号码。iCloud 同步由系统处理，可到「联系人」App 核对。"
+                let added = journal.entries.reduce(0) { $0 + $1.added.count }
+                let relabeled = journal.entries.reduce(0) { $0 + ($1.labelEdits?.count ?? 0) }
+                let summary = Self.changeSummary(added: added, relabeled: relabeled)
+                self.notice = self.isDemo ? "演示已保存，\(summary)。" : "已保存，\(summary)。可在「联系人」App 核对。"
                 self.page = .history
-                do { try await self.readHistory() } catch { self.historyWarning = "号码已保存，但暂时无法读取记录列表；请点击刷新记录。" }
+                do { try await self.readHistory() } catch { self.historyWarning = "变更已保存。请刷新操作记录后查看。" }
             } catch {
                 try? await self.readHistory()
                 self.page = .history
@@ -302,7 +561,7 @@ enum Page: String, CaseIterable, Identifiable {
             let journal = try await self.worker.undo(record.path)
             let pending = journal.entries.filter { $0.state == "prepared" }.count
             try await self.readHistory()
-            self.notice = pending == 0 ? "已撤销这次可核实的新增号码，其他号码保留。" : "已撤销可核实的部分；仍有 \(pending) 张名片保存结果不确定，请人工核对。"
+            self.notice = pending == 0 ? "已撤销本次保存的变更。" : "已撤销可核实的变更。还有 \(pending) 张名片需要人工核对。"
         }
     }
     func loadHistory() {
@@ -312,6 +571,7 @@ enum Page: String, CaseIterable, Identifiable {
         guard isDemo else { return }
         perform("重置演示…") {
             try await self.worker.reset(); self.invalidate(); self.records = []; self.page = .prepare
+            self.demoRemoved = []; self.cleanupResults = nil; self.cleanupSelection = []; self.cleanupNotice = ""
             self.limitDate = false; self.notice = "演示已重置，可以重新扫描。真实通讯录未被修改。"
         }
     }
@@ -320,6 +580,9 @@ enum Page: String, CaseIterable, Identifiable {
             let directory = await worker.recordDirectory()
             if FileManager.default.fileExists(atPath: directory.path) { NSWorkspace.shared.open(directory) }
         }
+    }
+    func revealTemplate() {
+        if let template { NSWorkspace.shared.activateFileViewerSelecting([template]) }
     }
     func revealCurrentApp() { NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL]) }
     func settings(_ pane: String) {

@@ -46,12 +46,16 @@ public struct ScanConfiguration: Codable {
     public var since: Date
     public var container: String
     public var catalogNames: [String]?
-    public init(database: String, since: Date, container: String, catalogNames: [String]?=nil) {
-        self.database=database; self.since=since; self.container=container; self.catalogNames=catalogNames
+    public var useLocalHistory: Bool?
+    public var catalogPhones: [CatalogPhone]?
+    public init(database: String, since: Date, container: String, catalogNames: [String]?=nil,
+                useLocalHistory: Bool? = nil, catalogPhones: [CatalogPhone]? = nil) {
+        self.database=database; self.since=since; self.container=container; self.catalogNames=catalogNames; self.useLocalHistory=useLocalHistory
+        self.catalogPhones = catalogPhones
     }
 }
 public enum DecisionStatus: String, Codable {
-    case add, alreadySaved, outsidePeriod, unsigned, decodingFailed, flagged
+    case add, relabel, alreadySaved, outsidePeriod, unsigned, decodingFailed, flagged
     case unknownSignature, ambiguousContact, conflictingSignatures, assignedElsewhere, outsideCatalog
 }
 public struct Decision: Codable, Equatable {
@@ -64,6 +68,11 @@ public struct Decision: Codable, Equatable {
     public var contactName: String?
     public var reason: String
     public var before: Person?
+    public var requiresReview: Bool? = nil
+    public var proposedLabel: String? = nil
+    public var existingPhone: Phone? = nil
+    public var isChange: Bool { status == .add || status == .relabel }
+    public var labelForAddition: String { proposedLabel ?? "短信" }
 }
 public struct Plan: Codable {
     public var version = 1
@@ -72,6 +81,8 @@ public struct Plan: Codable {
     public var decisions: [Decision]
     public var scannedMessages: Int
     public var additions: [Decision] { decisions.filter { $0.status == .add } }
+    public var labelSuggestions: [Decision] { decisions.filter { $0.status == .relabel } }
+    public var changes: [Decision] { decisions.filter(\.isChange) }
 }
 public enum TextRules {
     public static func name(_ input: String) -> String {
@@ -87,21 +98,24 @@ public enum TextRules {
         return digits
     }
     public static func isSender(_ input: String) -> Bool {
-        let input = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        if input.contains("+") && (!input.hasPrefix("+86") || input.filter({$0 == "+"}).count != 1) { return false }
-        let allowed = CharacterSet(charactersIn:"+0123456789 -()")
-        guard input.unicodeScalars.allSatisfy({allowed.contains($0)}) else { return false }
-        let n=phone(input)
+        guard let n = dialableNumber(input) else { return false }
         return n.hasPrefix("106") && (6...24).contains(n.count)
     }
+    static func dialableNumber(_ input: String) -> String? {
+        let input = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        if input.contains("+") && (!input.hasPrefix("+86") || input.filter({$0 == "+"}).count != 1) { return nil }
+        let allowed = CharacterSet(charactersIn:"+0123456789 -()")
+        guard input.unicodeScalars.allSatisfy({allowed.contains($0)}) else { return nil }
+        return phone(input)
+    }
     public static func signature(_ text: String) -> String? {
-        let s=text.trimmingCharacters(in:.whitespacesAndNewlines.union(CharacterSet(charactersIn:"\u{feff}\u{200b}")))
-        guard let first=s.first, first == "【" || first == "[" else { return nil }
-        let close: Character = first == "【" ? "】" : "]"
+        let s=text.trimmingCharacters(in:.whitespacesAndNewlines.union(CharacterSet(charactersIn:"\u{feff}\u{200b}\u{fffc}")))
+        let brackets: [Character: Character] = ["【": "】", "[": "]", "［": "］"]
+        guard let first = s.first, let close = brackets[first] else { return nil }
         guard let end=s.dropFirst().firstIndex(of:close) else { return nil }
         let value=String(s[s.index(after:s.startIndex)..<end]).trimmingCharacters(in:.whitespacesAndNewlines)
         guard (1...64).contains(value.count), !value.contains(where:{$0.isNewline}),
-              !value.contains("【"), !value.contains("["),
+              !value.contains("【"), !value.contains("["), !value.contains("［"),
               value.contains(where:{$0.isLetter}), !value.contains("://") else { return nil }
         return value
     }
