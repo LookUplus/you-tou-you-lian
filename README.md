@@ -10,23 +10,23 @@
 <p align="center">在 Mac 上给企业名片补短信号码、整理电话标签，也能批量清理短信。</p>
 
 <p align="center">
-  <a href="https://github.com/LookUplus/you-tou-you-lian/releases/download/v0.7.5/YouTouYouLian-0.7.5-macOS-AppleSilicon-GUI.zip"><strong>下载 0.7.5 · Apple 芯片 Mac</strong></a>
+  <a href="https://github.com/LookUplus/you-tou-you-lian/releases/download/v0.7.6/YouTouYouLian-0.7.6-macOS-Universal-GUI.zip"><strong>下载 0.7.6 · Apple 芯片与 Intel Mac</strong></a>
   · <a href="https://github.com/LookUplus/you-tou-you-lian/releases/latest">最新发布</a>
   · <a href="CHANGELOG.md">更新日志</a>
   · <a href="图形版使用说明.md">详细使用说明</a>
 </p>
 
-这是我借助 AI 做的一个 Mac 小工具。它根据短信开头的 `【品牌签名】` 和本机历史匹配已有企业名片，核对后可以批量补充 106 号码、更新电话标签，让 iPhone 的信息列表显示对应的名字和头像。0.7.5 也可以按类别清理取件码、验证码和推广短信。黄页资料来自 [metowolf/vCards](https://github.com/metowolf/vCards)。
+这是我借助 AI 做的一个 Mac 小工具。它根据短信开头的 `【品牌签名】` 和本机历史匹配已有企业名片，核对后可以批量补充 106 号码、更新电话标签，让 iPhone 的信息列表显示对应的名字和头像。也可以按类别清理取件码、验证码和推广短信。黄页资料来自 [metowolf/vCards](https://github.com/metowolf/vCards)。
 
 ## 下载与安装
 
-下载 `YouTouYouLian-0.7.5-macOS-AppleSilicon-GUI.zip`，解压后把「有头有脸.app」放进「应用程序」文件夹。发布页的 **Assets** 提供 App 安装包和 SHA-256 校验文件。[0.7.5 发布页](https://github.com/LookUplus/you-tou-you-lian/releases/tag/v0.7.5)
+下载 `YouTouYouLian-0.7.6-macOS-Universal-GUI.zip`，解压后把「有头有脸.app」放进「应用程序」文件夹。发布页的 **Assets** 提供 App 安装包和 SHA-256 校验文件。[0.7.6 发布页](https://github.com/LookUplus/you-tou-you-lian/releases/tag/v0.7.6)
 
 | 项目 | 当前情况 |
 | --- | --- |
-| 下载包 | Apple 芯片 Mac |
+| 下载包 | Apple 芯片和 Intel Mac 共用一个通用安装包 |
 | 系统 | macOS 13 或更新版本。Liquid Glass 外观需要 macOS 26 或更新版本 |
-| 批量清理 | 已在 macOS 27.2.1 验证真实短信连续清理 |
+| 批量清理 | 已在 Apple 芯片 Mac 的 macOS 27.2.1 实测连续清理真实短信 |
 
 安装包使用本地签名，首次打开时 macOS 可能提示无法验证开发者。请先确认文件来自本仓库，再参考官方说明。[Apple 官方打开说明](https://support.apple.com/zh-cn/102445) · [验证说明](验证说明.md)
 
