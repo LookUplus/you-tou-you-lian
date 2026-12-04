@@ -39,6 +39,13 @@ func gradient(_ ctx: CGContext, _ path: CGPath, top: UInt32, bottom: UInt32, upp
     ctx.restoreGState()
 }
 
+func highlight(_ ctx: CGContext, _ path: CGPath, width: CGFloat, opacity: CGFloat) {
+    ctx.setStrokeColor(color(0xF2F1F6).copy(alpha: opacity)!)
+    ctx.setLineWidth(width)
+    ctx.addPath(path)
+    ctx.strokePath()
+}
+
 let card = rounded(216, 300, 592, 424, 93)
 
 func drawCard(_ ctx: CGContext) {
@@ -92,13 +99,15 @@ for dark in [false, true] {
     let tile = rounded(80, 80, 864, 864, 192)
     ctx.saveGState()
     ctx.setShadow(offset: CGSize(width: 0, height: -12), blur: 28, color: color(0x2D3142).copy(alpha: 0.22))
-    fill(ctx, tile, dark ? 0x161616 : 0xFCE6DD)
+    fill(ctx, tile, dark ? 0x161616 : 0x585967)
     ctx.restoreGState()
-    gradient(ctx, tile, top: dark ? 0x222222 : 0xFCE6DD, bottom: dark ? 0x101010 : 0xF2F1F6, upper: 944, lower: 80)
+    gradient(ctx, tile, top: dark ? 0x222222 : 0x585967, bottom: dark ? 0x101010 : 0x2D3142, upper: 944, lower: 80)
+    if !dark { highlight(ctx, tile, width: 5, opacity: 0.36) }
     ctx.saveGState()
     ctx.setShadow(offset: CGSize(width: 0, height: -12), blur: 20, color: color(0x2D3142).copy(alpha: 0.24))
     drawCard(ctx)
     ctx.restoreGState()
+    if !dark { highlight(ctx, card, width: 5, opacity: 0.30) }
     drawDetails(ctx)
     drawBadge(ctx)
     save(ctx, to: output.appendingPathComponent(dark ? "AppIcon-dark.png" : "AppIcon.png"))

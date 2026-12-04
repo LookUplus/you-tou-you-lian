@@ -29,6 +29,21 @@ import Foundation
         #expect(try demoPlan(workspace).additions.count == 3)
         #expect(try workspace.history().first?.undone == true)
     }
+    @Test func canUndoListedRecordWhenRunDirectoryWasCreatedOnFirstSave() throws {
+        let base = URL(fileURLWithPath: directory.resolvingSymlinksInPath().path, isDirectory: false)
+            .appendingPathComponent("first-run", isDirectory: false)
+        let workspace = DesktopWorkspace(mode: .demo, baseDirectory: base)
+        let plan = try demoPlan(workspace)
+        let sender = try #require(plan.additions.first?.sender)
+        _ = try workspace.apply(plan: plan, selected: [sender], writer: "native")
+        let record = try #require(workspace.history().first)
+
+        _ = try workspace.undo(path: record.path)
+
+        #expect(try workspace.history().first?.undone == true)
+        #expect(try demoPlan(workspace).additions.contains { $0.sender == sender })
+    }
+
     @Test func skippedNumbersCannotBeSelectedForApply() throws {
         let workspace = DesktopWorkspace(mode: .demo, baseDirectory: directory)
         let plan = try demoPlan(workspace)

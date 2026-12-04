@@ -129,7 +129,7 @@ public final class DesktopWorkspace {
     public func undo(path: String) throws -> Journal {
         // Only operate on records in this workspace, including its demo session identity.
         let url = URL(fileURLWithPath: path).standardizedFileURL
-        guard url.deletingLastPathComponent() == runsDirectory.standardizedFileURL else {
+        guard url.deletingLastPathComponent().path == runsDirectory.standardizedFileURL.path else {
             throw Failure("这份操作记录不属于当前模式或演示会话。")
         }
         let record = try JSONFile.read(Journal.self, from: path)

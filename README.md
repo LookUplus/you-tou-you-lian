@@ -10,7 +10,7 @@
 <p align="center">在 Mac 上给企业名片补短信号码、整理电话标签，也能批量清理短信。</p>
 
 <p align="center">
-  <a href="https://github.com/LookUplus/you-tou-you-lian/releases/download/v0.7.6/YouTouYouLian-0.7.6-macOS-Universal-GUI.zip"><strong>下载 0.7.6 · Apple 芯片与 Intel Mac</strong></a>
+  <a href="https://github.com/LookUplus/you-tou-you-lian/releases/download/v0.8.0/YouTouYouLian-0.8.0-macOS-Universal-GUI.zip"><strong>下载 0.8.0 · Apple 芯片与 Intel Mac</strong></a>
   · <a href="https://github.com/LookUplus/you-tou-you-lian/releases/latest">最新发布</a>
   · <a href="CHANGELOG.md">更新日志</a>
   · <a href="图形版使用说明.md">详细使用说明</a>
@@ -20,7 +20,7 @@
 
 ## 下载与安装
 
-下载 `YouTouYouLian-0.7.6-macOS-Universal-GUI.zip`，解压后把「有头有脸.app」放进「应用程序」文件夹。发布页的 **Assets** 提供 App 安装包和 SHA-256 校验文件。[0.7.6 发布页](https://github.com/LookUplus/you-tou-you-lian/releases/tag/v0.7.6)
+下载 `YouTouYouLian-0.8.0-macOS-Universal-GUI.zip`，解压后把「有头有脸.app」放进「应用程序」文件夹。发布页的 **Assets** 提供 App 安装包和 SHA-256 校验文件。[0.8.0 发布页](https://github.com/LookUplus/you-tou-you-lian/releases/tag/v0.8.0)
 
 | 项目 | 当前情况 |
 | --- | --- |

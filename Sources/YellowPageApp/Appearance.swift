@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 enum Palette {
@@ -7,9 +8,22 @@ enum Palette {
     static let peach = Color(red: 252 / 255, green: 230 / 255, blue: 221 / 255)
     static let paper = Color(red: 242 / 255, green: 241 / 255, blue: 246 / 255)
 
-    static func title(in scheme: ColorScheme) -> Color { scheme == .dark ? Color(white: 0.93) : ink }
-    static func secondary(in scheme: ColorScheme) -> Color { scheme == .dark ? Color(white: 0.69) : slate }
+    static func canvas(in scheme: ColorScheme) -> Color {
+        scheme == .dark ? Color(nsColor: .windowBackgroundColor) : paper
+    }
+
+    static func title(in scheme: ColorScheme) -> Color { scheme == .dark ? paper : ink }
+    static func secondary(in scheme: ColorScheme) -> Color { scheme == .dark ? Color(white: 0.72) : slate }
     static func highlight(in scheme: ColorScheme) -> Color { scheme == .dark ? coral.opacity(0.16) : peach }
+
+    static func accentText(in scheme: ColorScheme) -> Color {
+        scheme == .dark ? peach : Color(red: 134 / 255, green: 65 / 255, blue: 40 / 255)
+    }
+
+    static func success(in scheme: ColorScheme) -> Color {
+        scheme == .dark ? Color(red: 0.60, green: 0.85, blue: 0.75)
+                         : Color(red: 0.16, green: 0.40, blue: 0.32)
+    }
 }
 
 struct WorkspaceHeading: View {
@@ -19,20 +33,90 @@ struct WorkspaceHeading: View {
     let symbol: String
 
     var body: some View {
-        HStack(alignment: .top, spacing: 14) {
-            Image(systemName: symbol)
-                .font(.system(size: 20, weight: .semibold))
-                .foregroundStyle(scheme == .dark ? Palette.coral : Palette.ink)
-                .frame(width: 45, height: 45)
-                .background(Palette.highlight(in: scheme), in: RoundedRectangle(cornerRadius: 13))
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 5) {
-                Text(title).font(.system(size: 28, weight: .bold))
-                    .foregroundStyle(Palette.title(in: scheme)).accessibilityAddTraits(.isHeader)
-                Text(subtitle).font(.callout).foregroundStyle(Palette.secondary(in: scheme))
+        HStack(alignment: .center, spacing: 16) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(title)
+                    .font(.system(size: 33, weight: .semibold))
+                    .foregroundStyle(Palette.title(in: scheme))
+                    .accessibilityAddTraits(.isHeader)
+                Text(subtitle)
+                    .font(.callout)
+                    .foregroundStyle(Palette.secondary(in: scheme))
                     .fixedSize(horizontal: false, vertical: true)
             }
-        }.frame(maxWidth: .infinity, alignment: .leading)
+            Spacer(minLength: 4)
+            WorkspaceIcon(symbol: symbol, size: 47)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+struct WorkspaceIcon: View {
+    @Environment(\.colorScheme) private var scheme
+    let symbol: String
+    var size: CGFloat = 36
+    var accent = true
+
+    var body: some View {
+        Image(systemName: symbol)
+            .font(.system(size: size * 0.43, weight: .medium))
+            .foregroundStyle(accent ? Palette.accentText(in: scheme) : Palette.secondary(in: scheme))
+            .frame(width: size, height: size)
+            .background(accent ? Palette.highlight(in: scheme) : Color.primary.opacity(0.06),
+                        in: RoundedRectangle(cornerRadius: size * 0.29, style: .continuous))
+            .accessibilityHidden(true)
+    }
+}
+
+struct BrandArtwork: View {
+    @Environment(\.colorScheme) private var scheme
+    let size: CGFloat
+
+    var body: some View {
+        if let appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua),
+           let icon = AppIconAppearance.image(for: appearance) {
+            Image(nsImage: icon)
+                .resizable()
+                .interpolation(.high)
+                .frame(width: size, height: size)
+                .accessibilityHidden(true)
+        } else {
+            WorkspaceIcon(symbol: "person.text.rectangle", size: size)
+        }
+    }
+}
+
+struct WorkspacePill: View {
+    enum Tone { case neutral, accent, success }
+    @Environment(\.colorScheme) private var scheme
+    let title: String
+    let symbol: String
+    var tone: Tone = .neutral
+
+    var body: some View {
+        Label(title, systemImage: symbol)
+            .font(.caption.weight(.semibold))
+            .lineLimit(2)
+            .foregroundStyle(foreground)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 5)
+            .background(background, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+    }
+
+    private var foreground: Color {
+        switch tone {
+        case .neutral: return Palette.secondary(in: scheme)
+        case .accent: return Palette.accentText(in: scheme)
+        case .success: return Palette.success(in: scheme)
+        }
+    }
+
+    private var background: Color {
+        switch tone {
+        case .neutral: return Color.primary.opacity(0.065)
+        case .accent: return Palette.highlight(in: scheme)
+        case .success: return Palette.success(in: scheme).opacity(0.11)
+        }
     }
 }
 
@@ -46,23 +130,26 @@ struct WorkspaceButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         let prominent = kind == .prominent
         let compact = kind == .compact
-        let fill = enabled && prominent ? Palette.coral : Color.primary.opacity(scheme == .dark ? 0.10 : 0.055)
-        let text = enabled && prominent ? Palette.ink : Palette.title(in: scheme)
+        let activeAccent = enabled && prominent
+        let fill = activeAccent ? Palette.coral : Color.primary.opacity(scheme == .dark ? 0.095 : 0.052)
+        let text = activeAccent ? Palette.ink : Palette.title(in: scheme)
         let shape = RoundedRectangle(cornerRadius: prominent ? 12 : 9, style: .continuous)
-        return configuration.label
+
+        configuration.label
             .font((compact ? Font.caption : .callout).weight(.semibold))
             .foregroundStyle(text)
-            .opacity(enabled ? 1 : 0.52)
-            .padding(.horizontal, prominent ? 15 : 10)
-            .frame(minHeight: prominent ? 37 : compact ? 26 : 33)
+            .opacity(enabled ? 1 : 0.58)
+            .padding(.horizontal, prominent ? 16 : 11)
+            .frame(minHeight: prominent ? 39 : compact ? 27 : 34)
             .fixedSize(horizontal: true, vertical: false)
             .background(fill, in: shape)
             .overlay {
                 if configuration.isPressed {
-                    shape.fill((prominent ? Color.white : Color.primary).opacity(0.13)).allowsHitTesting(false)
+                    shape.fill((activeAccent ? Color.white : Color.primary).opacity(0.14))
+                        .allowsHitTesting(false)
                 }
-                if contrast == .increased || !prominent {
-                    shape.strokeBorder(Color.primary.opacity(contrast == .increased ? 0.32 : 0.09))
+                if contrast == .increased || !activeAccent {
+                    shape.strokeBorder(Color.primary.opacity(contrast == .increased ? 0.34 : 0.08))
                         .allowsHitTesting(false)
                 }
             }
@@ -72,19 +159,39 @@ struct WorkspaceButtonStyle: ButtonStyle {
 
 struct WorkspaceSearch: View {
     @Environment(\.colorScheme) private var scheme
+    @FocusState private var focused: Bool
     let prompt: String
     @Binding var text: String
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
         HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass").foregroundStyle(Palette.secondary(in: scheme)).accessibilityHidden(true)
-            TextField(prompt, text: $text).textFieldStyle(.plain).font(.callout)
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(Palette.secondary(in: scheme))
+                .accessibilityHidden(true)
+            TextField(prompt, text: $text)
+                .textFieldStyle(.plain)
+                .font(.callout)
+                .focused($focused)
+                .accessibilityLabel(prompt)
             if !text.isEmpty {
-                Button { text = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
-                    .buttonStyle(.plain).accessibilityLabel("清空搜索")
+                Button {
+                    text = ""
+                    focused = true
+                } label: {
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("清空搜索")
             }
-        }.padding(.horizontal, 10).frame(minHeight: 33)
-            .background(Color.primary.opacity(scheme == .dark ? 0.08 : 0.045), in: RoundedRectangle(cornerRadius: 9))
+        }
+        .padding(.horizontal, 11)
+        .frame(minHeight: 34)
+        .background(Color.primary.opacity(scheme == .dark ? 0.08 : 0.045), in: shape)
+        .overlay {
+            shape.strokeBorder(focused ? Palette.coral.opacity(0.80) : Color.primary.opacity(0.05))
+                .allowsHitTesting(false)
+        }
     }
 }
 
@@ -97,64 +204,190 @@ struct SetupCard<Content: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 12) {
-                Image(systemName: symbol)
+            HStack(spacing: 10) {
+                WorkspaceIcon(symbol: symbol)
+                Text(title)
                     .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(scheme == .dark ? Palette.peach : Palette.ink)
-                    .frame(width: 32, height: 32)
-                    .background(Palette.coral.opacity(scheme == .dark ? 0.19 : 0.26), in: RoundedRectangle(cornerRadius: 10))
-                    .accessibilityHidden(true)
-                Text(title).font(.headline).foregroundStyle(Palette.title(in: scheme)).accessibilityAddTraits(.isHeader)
-                Spacer(minLength: 0)
-                if ready {
-                    Label("就绪", systemImage: "checkmark.circle.fill").font(.caption).foregroundStyle(Palette.secondary(in: scheme))
-                }
+                    .foregroundStyle(Palette.title(in: scheme))
+                    .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 3)
+                WorkspacePill(title: ready ? "就绪" : "待设置",
+                              symbol: ready ? "checkmark.circle.fill" : "circle.dotted",
+                              tone: ready ? .success : .neutral)
+                    .fixedSize(horizontal: true, vertical: false)
             }
             content.buttonStyle(WorkspaceButtonStyle())
-        }.frame(maxWidth: .infinity, alignment: .leading).padding(18).panelSurface(radius: 16)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        .panelSurface(radius: 17)
+    }
+}
+
+struct WorkspaceChoice: View {
+    @Environment(\.colorScheme) private var scheme
+    @State private var hovering = false
+    let title: String
+    let count: String
+    let symbol: String
+    let selected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                WorkspaceIcon(symbol: symbol, accent: selected)
+                Text(title)
+                    .font(.callout.weight(.semibold))
+                    .foregroundStyle(selected ? Palette.accentText(in: scheme) : Palette.title(in: scheme))
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 2)
+                Text(count)
+                    .font(.system(size: 23, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(Palette.title(in: scheme))
+                    .fixedSize()
+            }
+            .padding(.horizontal, 13)
+            .frame(minHeight: 65)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(hovering && !selected ? Color.primary.opacity(0.035) : .clear,
+                        in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .panelSurface(radius: 16, accent: selected)
+            .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .accessibilityLabel(title)
+        .accessibilityValue(count)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+struct WorkspaceEmptyState: View {
+    @Environment(\.colorScheme) private var scheme
+    let title: String
+    let detail: String
+    let symbol: String
+
+    var body: some View {
+        VStack(spacing: 9) {
+            WorkspaceIcon(symbol: symbol, size: 46)
+            Text(title)
+                .font(.headline)
+                .foregroundStyle(Palette.title(in: scheme))
+            if !detail.isEmpty {
+                Text(detail)
+                    .font(.callout)
+                    .foregroundStyle(Palette.secondary(in: scheme))
+            }
+        }
+        .multilineTextAlignment(.center)
+        .padding(18)
+        .frame(maxWidth: .infinity, minHeight: 148)
+    }
+}
+
+struct WorkspaceRows<Content: View>: View {
+    let count: Int
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        if count <= 4 {
+            ViewThatFits(in: .vertical) {
+                VStack(spacing: 0) { content }
+                    .fixedSize(horizontal: false, vertical: true)
+                scrollable
+            }
+        } else {
+            scrollable
+        }
+    }
+
+    private var scrollable: some View {
+        ScrollView {
+            LazyVStack(spacing: 0) { content }
+        }
     }
 }
 
 private struct PanelSurface: ViewModifier {
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
     let radius: CGFloat
     let accent: Bool
 
     func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: radius)
-        let background = scheme == .dark ? Color(nsColor: .controlBackgroundColor) : Color(nsColor: .textBackgroundColor)
-        content.background {
-            ZStack {
-                shape.fill(background)
-                if accent { shape.fill(Palette.highlight(in: scheme)) }
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        let surface = scheme == .dark ? Color(nsColor: .controlBackgroundColor) : Color.white
+        content
+            .background {
+                ZStack {
+                    shape.fill(surface)
+                    if scheme == .dark { shape.fill(Color.white.opacity(0.035)) }
+                    if accent {
+                        shape.fill(scheme == .dark ? Palette.coral.opacity(0.11) : Palette.peach)
+                    }
+                }
+                .shadow(color: .black.opacity(scheme == .dark ? 0.13 : 0.035), radius: 9, y: 4)
             }
-        }
-        .overlay(shape.strokeBorder(Color.primary.opacity(scheme == .dark ? 0.10 : 0.075)).allowsHitTesting(false))
+            .overlay {
+                shape.strokeBorder(accent ? Palette.coral.opacity(0.68)
+                                          : Color.primary.opacity(contrast == .increased ? 0.32 : 0.09))
+                    .allowsHitTesting(false)
+            }
     }
 }
 
 extension View {
     func workspaceColumn() -> some View {
-        frame(maxWidth: 1000)
+        frame(maxWidth: 1020, alignment: .leading)
             .padding(.horizontal, 28)
             .frame(maxWidth: .infinity)
     }
 
-    func panelSurface(radius: CGFloat, accent: Bool = false) -> some View {
+    func panelSurface(radius: CGFloat = 17, accent: Bool = false) -> some View {
         modifier(PanelSurface(radius: radius, accent: accent))
+    }
+
+    func workspaceSelection(_ selected: Bool) -> some View {
+        modifier(WorkspaceSelection(selected: selected))
     }
 
     @ViewBuilder
     func actionSurface() -> some View {
-        let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
         #if compiler(>=6.2)
         if #available(macOS 26.0, *) {
-            glassEffect(.regular, in: shape)
+            self
+                .background(Color.primary.opacity(0.035), in: shape)
+                .glassEffect(.regular, in: shape)
         } else {
-            background(.regularMaterial, in: shape)
+            self.background(.regularMaterial, in: shape)
+                .overlay(shape.strokeBorder(Color.primary.opacity(0.11)).allowsHitTesting(false))
         }
         #else
-        background(.regularMaterial, in: shape)
+        self.background(.regularMaterial, in: shape)
+            .overlay(shape.strokeBorder(Color.primary.opacity(0.11)).allowsHitTesting(false))
         #endif
+    }
+}
+
+private struct WorkspaceSelection: ViewModifier {
+    @Environment(\.colorScheme) private var scheme
+    let selected: Bool
+
+    func body(content: Content) -> some View {
+        let wash = scheme == .dark ? Palette.coral.opacity(0.085) : Palette.peach.opacity(0.61)
+        content
+            .background(selected ? wash : .clear)
+            .overlay(alignment: .leading) {
+                if selected {
+                    Rectangle()
+                        .fill(Palette.coral)
+                        .frame(width: 3)
+                        .allowsHitTesting(false)
+                }
+            }
     }
 }
