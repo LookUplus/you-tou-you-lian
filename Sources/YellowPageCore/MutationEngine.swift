@@ -43,13 +43,17 @@ public enum MutationEngine {
         let groups = Dictionary(grouping: decisions, by: { $0.contactID! })
         for id in groups.keys.sorted() {
             let rows = groups[id]!
+            // Use one fresh snapshot per card for both the target and cross-account duplicates.
+            let people = try repository.people()
             guard let before = rows.first?.before, rows.allSatisfy({ $0.before == before }),
-                  let current = try repository.people().first(where: { $0.id == id }), current == before else {
+                  let current = people.first(where: { $0.id == id }), current == before else {
                 throw Failure("写入前名片已变化；已完成的操作记录在 \(journalPath)。")
             }
             // Check other cards again to catch changes between the scan and this write.
-            let otherNumbers = Set(try repository.people().filter { $0.id != id }.flatMap { $0.phones }.map { TextRules.phone($0.value) })
-            guard rows.allSatisfy({ !otherNumbers.contains($0.sender) }) else { throw Failure("号码已被保存到其他名片，停止写入。操作记录：\(journalPath)") }
+            let requested = Set(rows.map(\.sender))
+            guard !people.contains(where: { person in
+                person.id != id && person.phones.contains { requested.contains(TextRules.phone($0.value)) }
+            }) else { throw Failure("号码已被保存到其他名片，停止写入。操作记录：\(journalPath)") }
             let additions = rows.filter { $0.status == .add }.map {
                 Phone(id: "new:" + UUID().uuidString, label: $0.labelForAddition, value: $0.sender)
             }
@@ -65,7 +69,8 @@ public enum MutationEngine {
             let index = journal.entries.count - 1
             do {
                 let after = try repository.replacePhones(of: before, with: expected + additions)
-                let added = after.phones.filter { phone in !before.phones.contains(where: { $0.id == phone.id }) }
+                let existingIDs = Set(before.phones.map(\.id))
+                let added = after.phones.filter { !existingIDs.contains($0.id) }
                 guard after.id == before.id, after.organization == before.organization, after.container == before.container,
                       after.isCompany == before.isCompany, Set(expected).isSubset(of: Set(after.phones)),
                       after.phones.count == expected.count + additions.count,
@@ -150,7 +155,11 @@ public enum MutationEngine {
             let (person, remaining) = try undoTarget(entry, people: repository.people())
             if person.phones != remaining {
                 let after = try repository.replacePhones(of: person, with: remaining)
-                guard Set(after.phones) == Set(remaining) else { throw Failure("撤销后的号码未通过核对，已停止。") }
+                guard after.id == person.id, after.container == person.container,
+                      after.organization == person.organization, after.isCompany == person.isCompany,
+                      after.phones.count == remaining.count, Set(after.phones) == Set(remaining) else {
+                    throw Failure("撤销后读回的名片或号码与预期不符，已停止。")
+                }
             }
             journal.entries[index].state = "undone"
             try JSONFile.write(journal, to: journalPath, overwrite: true)

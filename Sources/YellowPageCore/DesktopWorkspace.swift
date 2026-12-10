@@ -47,7 +47,7 @@ public final class DesktopWorkspace {
 
     public func checkMessages() throws -> Int {
         if mode == .demo { return observations.count }
-        return try MessagesDatabase.read(MessagesDatabase.defaultPath).count
+        return try MessagesDatabase.matchingMessageCount(MessagesDatabase.defaultPath)
     }
 
     public func cleanupCandidates() throws -> [SMSCleanupCandidate] {
@@ -147,11 +147,19 @@ public final class DesktopWorkspace {
     }
 
     public func history() throws -> [WorkspaceRecord] {
+        try history(lockPath: nil) {
+            guard ContactsGateway.authorization == "完整访问" else { return nil }
+            return try ContactsGateway().people()
+        }
+    }
+
+    func history(lockPath: String?, contactsForReconciliation: () throws -> [Person]?) throws -> [WorkspaceRecord] {
         historyWarnings = []
         guard FileManager.default.fileExists(atPath: runsDirectory.path) else { return [] }
-        historyWarnings = []
-        // No authorization prompt from the records screen. Reconcile only already-granted access.
-        let snapshot = mode == .personal && ContactsGateway.authorization == "完整访问" ? try? ContactsGateway().people() : nil
+        var checkedForReconciliation = false
+        var reconciliationLock: RunLock?
+        var snapshot: [Person]?
+        defer { withExtendedLifetime(reconciliationLock) {} }
         var records = [WorkspaceRecord]()
         for url in try FileManager.default.contentsOfDirectory(at: runsDirectory, includingPropertiesForKeys: [.isRegularFileKey])
             .filter({ $0.lastPathComponent.hasSuffix(".journal.json") }).sorted(by: { $0.path < $1.path }) {
@@ -162,9 +170,17 @@ public final class DesktopWorkspace {
                       (mode == .demo ? journal.writer == "demo" : ["native", "contacts-app"].contains(journal.writer)) else {
                     throw Failure("不支持的记录版本或来源")
                 }
-                if let snapshot, journal.entries.contains(where: { ["prepared", "notApplied", "verifiedPresent"].contains($0.state) }) {
-                    do { journal = try MutationEngine.reconcile(journalPath: url.path, people: snapshot) }
-                    catch { historyWarnings.append("\(url.lastPathComponent)：无法更新核对状态，已保留原记录。") }
+                if mode == .personal, journal.entries.contains(where: { ["prepared", "notApplied", "verifiedPresent"].contains($0.state) }) {
+                    if !checkedForReconciliation {
+                        checkedForReconciliation = true
+                        // Reconciliation may rewrite the journal. Share the save/undo lock with the CLI.
+                        reconciliationLock = try? RunLock(path: lockPath)
+                        if reconciliationLock != nil { snapshot = try? contactsForReconciliation() }
+                    }
+                    if let snapshot {
+                        do { journal = try MutationEngine.reconcile(journalPath: url.path, people: snapshot) }
+                        catch { historyWarnings.append("\(url.lastPathComponent)：无法更新核对状态，已保留原记录。") }
+                    }
                 }
                 records.append(WorkspaceRecord(path: url.path, date: journal.createdAt,
                     added: journal.entries.filter { $0.state == "applied" }.reduce(0) { $0 + $1.added.count },

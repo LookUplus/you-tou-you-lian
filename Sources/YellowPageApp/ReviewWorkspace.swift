@@ -1,4 +1,3 @@
-import Contacts
 import SwiftUI
 import YellowPageCore
 
@@ -14,7 +13,7 @@ struct ReviewWorkspace: View {
                 .padding(.bottom, 3)
             if let plan = model.plan {
                 filters(plan)
-                results(plan)
+                results
             } else {
                 WorkspaceEmptyState(title: "还没有扫描结果",
                                     detail: "准备好资料并扫描后，可以在这里核对。",
@@ -44,30 +43,31 @@ struct ReviewWorkspace: View {
         }
     }
 
-    private var filteredRows: [Decision] {
-        let query = model.search.trimmingCharacters(in: .whitespacesAndNewlines)
-        return model.rows.filter { row in
-            let fields = [row.sender, row.contactName ?? "", row.existingPhone?.value ?? "",
-                          row.status == .add ? row.labelForAddition : row.proposedLabel ?? "",
-                          row.existingPhone.map { displayLabel($0.label) } ?? ""]
-            return query.isEmpty || (fields + row.signatures).contains { $0.localizedCaseInsensitiveContains(query) }
-        }
-    }
-
-    private func results(_ plan: Plan) -> some View {
-        let rows = filteredRows
+    private var results: some View {
+        let rows = model.visibleReviewRows
+        let hiddenCount = model.selected.count - rows.lazy.filter { model.selected.contains($0.sender) }.count
         return VStack(spacing: 0) {
             VStack(spacing: 9) {
                 HStack(spacing: 9) {
                     WorkspaceSearch(prompt: "搜索号码、签名或标签", text: $model.search)
                     Picker("显示", selection: $model.filter) {
-                        ForEach(["可添加", "标签建议", "待核对", "已保存", "已跳过", "全部"], id: \.self) { Text($0) }
+                        ForEach(["可添加", "标签建议", "待核对", "已勾选", "已保存", "已跳过", "全部"], id: \.self) { Text($0) }
                     }
                     .labelsHidden()
                     .frame(width: 105)
                     .help("按处理状态筛选")
                 }
-                selectionControls(plan, rows: rows)
+                selectionControls(rows)
+                if hiddenCount > 0 {
+                    HStack {
+                        Text("另有 \(hiddenCount) 项已勾选，保存时会一起处理。")
+                            .font(.caption)
+                            .foregroundStyle(Palette.secondary(in: scheme))
+                        Spacer(minLength: 4)
+                        Button("查看全部已勾选") { model.showSelectedReviewRows() }
+                            .buttonStyle(WorkspaceButtonStyle(kind: .compact))
+                    }
+                }
             }
             .padding(12)
             Divider()
@@ -90,15 +90,16 @@ struct ReviewWorkspace: View {
         .panelSurface()
     }
 
-    private func selectionControls(_ plan: Plan, rows: [Decision]) -> some View {
-        ViewThatFits(in: .horizontal) {
+    private func selectionControls(_ rows: [Decision]) -> some View {
+        let senders = model.bulkReviewSenders(in: rows)
+        return ViewThatFits(in: .horizontal) {
             HStack(spacing: 8) {
-                selectionButtons(plan, rows: rows)
+                selectionButtons(senders)
                 Spacer(minLength: 6)
                 if !model.isDemo { saveMethod }
             }
             VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 8) { selectionButtons(plan, rows: rows) }
+                HStack(spacing: 8) { selectionButtons(senders) }
                 if !model.isDemo { saveMethod }
             }
         }
@@ -107,17 +108,14 @@ struct ReviewWorkspace: View {
     }
 
     @ViewBuilder
-    private func selectionButtons(_ plan: Plan, rows: [Decision]) -> some View {
-        if model.filter == "标签建议" {
-            Button("勾选显示的标签") { model.selected.formUnion(rows.map(\.sender)) }
-                .disabled(rows.isEmpty || rows.allSatisfy { model.selected.contains($0.sender) })
-        } else {
-            Button("勾选名称匹配") {
-                model.selected.formUnion(plan.additions.filter { $0.requiresReview != true }.map(\.sender))
+    private func selectionButtons(_ senders: Set<String>) -> some View {
+        if ["可添加", "全部", "标签建议"].contains(model.filter) {
+            Button(model.filter == "标签建议" ? "勾选显示的标签" : "勾选显示的名称匹配项") {
+                model.selected.formUnion(senders)
             }
-            .disabled(plan.additions.allSatisfy { $0.requiresReview == true || model.selected.contains($0.sender) })
+            .disabled(senders.isSubset(of: model.selected))
         }
-        Button("清空勾选") { model.selected = [] }
+        Button("清空全部勾选") { model.selected = [] }
             .disabled(model.selected.isEmpty)
     }
 
@@ -172,7 +170,7 @@ struct ReviewWorkspace: View {
         VStack(alignment: .trailing, spacing: 5) {
             switch row.status {
             case .relabel:
-                Text("原标签 · \(displayLabel(row.existingPhone?.label))")
+                Text("原标签 · \(AppModel.reviewPhoneLabel(row.existingPhone?.label))")
                     .font(.caption)
                     .foregroundStyle(Palette.secondary(in: scheme))
                 WorkspacePill(title: row.proposedLabel ?? "", symbol: "arrow.right", tone: .accent)
@@ -189,8 +187,4 @@ struct ReviewWorkspace: View {
         }
     }
 
-    private func displayLabel(_ label: String?) -> String {
-        guard let label, !label.isEmpty else { return "无标签" }
-        return CNLabeledValue<CNPhoneNumber>.localizedString(forLabel: label)
-    }
 }

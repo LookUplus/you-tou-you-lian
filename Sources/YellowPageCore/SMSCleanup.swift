@@ -35,6 +35,7 @@ public struct SMSDeletionTarget: Sendable {
     public let candidate: SMSCleanupCandidate
     public let message: String
     public let searches: [String]
+    let lastMessageIDAtReview: Int64
 }
 
 public enum SMSDeletionState: Equatable, Sendable {
@@ -62,7 +63,7 @@ enum SMSCleanup {
         + verification)
     private static let promotion = regex(#"限时抢购|限时优惠|特惠|专享优惠|优惠券|领券|折扣|满\s*\d+\s*元?减|立减|促销|抢购|\bsale\b|discount|coupon|special offer"#)
     private static let unsubscribe = regex(#"(?:回复|回)[ ]*(?:TD|T|N|STOP)[ ]*(?:可|即可)?(?:退订|拒收)|(?:退订|拒收)(?:请)?(?:回复|回)[ ]*(?:TD|T|N|STOP)\b|reply\s+stop\b"#)
-    private static let receipt = regex(#"退款成功|支付成功|扣款成功|还款成功|还款提醒|还款日|账单金额|账单已出|账户变动|消费人民币|签收成功|运单号|交易提醒|订单已(?:确认|完成|发货)|已成功退订|已退订|退订成功|unsubscribe(?:d| successful)|payment (?:confirmed|received)"#)
+    private static let receipt = regex(#"退款成功|退款已到账|支付成功|扣款成功|还款成功|还款提醒|还款日|账单金额|账单已出|账户变动|消费人民币|签收成功|已签收|运单号|交易提醒|订单已(?:确认|完成|发货)|已成功退订|已退订|退订成功|unsubscribe(?:d| successful)|payment (?:confirmed|received)"#)
     private static let privateNumbers = regex(#"(?<![A-Z0-9])(?:[A-Z]?\d+(?:[-－]\d+){1,4}|\d{4,})(?![A-Z0-9])"#)
 
     static func candidate(id: Int64, sender: String, date: Date, body: String) -> SMSCleanupCandidate? {
@@ -85,10 +86,14 @@ enum SMSCleanup {
             let offers = promotion.matches(in: text, range: NSRange(text.startIndex..., in: text))
             let optOut = contains(unsubscribe, in: text)
             guard !contains(receipt, in: text), let offer = offers.first,
-                  optOut || (signature != nil && offers.count >= 2),
                   let range = Range(offer.range, in: text) else { return nil }
+            let firstOffer = text[range]
+            guard optOut || (signature != nil && offers.dropFirst().contains { match in
+                guard let other = Range(match.range, in: text) else { return false }
+                return firstOffer.caseInsensitiveCompare(String(text[other])) != .orderedSame
+            }) else { return nil }
             category = .promotion
-            searchTerm = String(text[range])
+            searchTerm = String(firstOffer)
         }
         let masked = tokenToMask.map {
             original.replacingOccurrences(of: $0, with: "••••", options: [.widthInsensitive, .caseInsensitive])

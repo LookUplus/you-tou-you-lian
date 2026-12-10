@@ -98,8 +98,11 @@ public enum TextRules {
         return digits
     }
     public static func isSender(_ input: String) -> Bool {
-        guard let n = dialableNumber(input) else { return false }
-        return n.hasPrefix("106") && (6...24).contains(n.count)
+        senderNumber(input) != nil
+    }
+    static func senderNumber(_ input: String) -> String? {
+        guard let number = dialableNumber(input), number.hasPrefix("106"), (6...24).contains(number.count) else { return nil }
+        return number
     }
     static func dialableNumber(_ input: String) -> String? {
         let input = input.trimmingCharacters(in: .whitespacesAndNewlines)

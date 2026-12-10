@@ -1,5 +1,27 @@
 import Foundation
 
+/// One record per sender retains just the evidence used by the planner, including older conflicts.
+struct SenderHistory {
+    var signatures: Set<String> = []
+    var count = 0
+    var lastDate: Date
+    var receivedInPeriod = false
+    var hasPastMessage = false
+    var decodingFailed = false
+    var unsigned = false
+    var flagged = false
+
+    mutating func record(_ row: Observation, since: Date, until: Date, now: Date) {
+        count += 1
+        lastDate = max(lastDate, row.date)
+        if let signature = row.signature { signatures.insert(signature) } else { unsigned = true }
+        if row.date >= since && row.date <= until { receivedInPeriod = true }
+        if row.date <= now { hasPastMessage = true }
+        if row.flagged { flagged = true }
+        if row.decodingFailed { decodingFailed = true }
+    }
+}
+
 public enum Planner {
     public static func make(observations:[Observation], people:[Person], config:ScanConfiguration, now:Date=Date()) throws -> Plan {
         let targets=people.filter{$0.container==config.container && $0.isCompany && !$0.organization.isEmpty}
@@ -7,24 +29,35 @@ public enum Planner {
         let catalog=config.catalogNames.map{Set($0.map(TextRules.name))}
         var owners=[String:Set<String>]()
         for p in people { for n in p.phones {owners[TextRules.phone(n.value),default:[]].insert(p.id)} }
-        let groups=Dictionary(grouping:observations.filter{TextRules.isSender($0.sender)},by:{TextRules.phone($0.sender)})
+        let until = now.addingTimeInterval(86400)
+        var histories = [String: SenderHistory]()
+        for row in observations {
+            guard let number = TextRules.senderNumber(row.sender) else { continue }
+            histories[number, default: SenderHistory(lastDate: row.date)].record(row, since: config.since, until: until, now: now)
+        }
         let smart = config.useLocalHistory == true
-        let evidence = smart ? SignatureMatcher.learnedOwners(groups: groups, owners: owners, now: now) : [:]
+        let evidence = smart ? SignatureMatcher.learnedOwners(histories: histories, owners: owners) : [:]
         let variants = smart ? Dictionary(grouping: targets, by: { SignatureMatcher.key($0.organization) }) : [:]
         let targetsByID = Dictionary(targets.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let variantCatalog = config.catalogNames.map { Set($0.map(SignatureMatcher.key)) }
         var decisions=[Decision]()
-        for sender in groups.keys.sorted() {
-            let rows=groups[sender]!,signatures=Set(rows.compactMap{$0.signature}).sorted()
-            var d=Decision(sender:sender,signatures:signatures,messageCount:rows.count,lastDate:rows.map{$0.date}.max()!,status:.add,reason:"")
-            if !rows.contains(where:{$0.date>=config.since && $0.date<=now.addingTimeInterval(86400)}) { d.status = .outsidePeriod;d.reason="时间范围内没有收到此号码的短信" }
-            else if rows.contains(where:{$0.decodingFailed}) {d.status = .decodingFailed;d.reason="存在无法读取正文的短信，无法排除共用号码"}
-            else if rows.contains(where:{$0.signature == nil}) {d.status = .unsigned;d.reason="存在未以有效【签名】开头的短信"}
-            else if rows.contains(where:{$0.flagged}) {d.status = .flagged;d.reason="本机曾将此号码的短信标记为垃圾信息，需人工核对"}
+        var signatureMatches: [String: SignatureMatcher.Match] = [:]
+        for sender in histories.keys.sorted() {
+            guard let history = histories[sender] else { continue }
+            let signatures = history.signatures.sorted()
+            var d = Decision(sender: sender, signatures: signatures, messageCount: history.count,
+                             lastDate: history.lastDate, status: .add, reason: "")
+            if !history.receivedInPeriod { d.status = .outsidePeriod; d.reason = "时间范围内没有收到此号码的短信" }
+            else if history.decodingFailed { d.status = .decodingFailed; d.reason = "存在无法读取正文的短信，无法排除共用号码" }
+            else if history.unsigned { d.status = .unsigned; d.reason = "存在未以有效【签名】开头的短信" }
+            else if history.flagged { d.status = .flagged; d.reason = "本机曾将此号码的短信标记为垃圾信息，需人工核对" }
             else if smart {
-                let matches = signatures.map {
-                    SignatureMatcher.resolve($0, exactTargets: byName, variants: variants, targetsByID: targetsByID,
-                                             evidence: evidence, catalog: variantCatalog)
+                let matches = signatures.map { signature in
+                    if let match = signatureMatches[signature] { return match }
+                    let match = SignatureMatcher.resolve(signature, exactTargets: byName, variants: variants,
+                                                         targetsByID: targetsByID, evidence: evidence, catalog: variantCatalog)
+                    signatureMatches[signature] = match
+                    return match
                 }
                 if signatures.count > 1 && (matches.contains { $0.person == nil } || Set(matches.compactMap { $0.person?.id }).count != 1) {
                     d.status = .conflictingSignatures
@@ -113,13 +146,17 @@ public enum Planner {
         guard plan.version == 1 else { throw Failure("不支持的计划版本，请重新扫描。") }
         let changes = plan.changes
         guard Set(changes.map(\.sender)).count == changes.count else { throw Failure("计划中有重复号码。") }
+        let currentPeople = Dictionary(grouping: people, by: \.id)
+        let currentDecisions = Dictionary(grouping: refreshed.decisions, by: \.sender)
         var result=[Decision]()
         for item in changes {
             guard item.sender == TextRules.phone(item.sender), let id = item.contactID,
                   let old = item.before, old.id == id, old.container == plan.configuration.container,
-                  let current = people.first(where: { $0.id == id }), current.organization == item.contactName, current.isCompany,
+                  let contacts = currentPeople[id], contacts.count == 1, let current = contacts.first,
+                  current.organization == item.contactName, current.isCompany,
                   current.container == old.container else { throw Failure("联系人或计划已变化，请重新扫描：\(item.sender)") }
-            guard let fresh = refreshed.decisions.first(where: { $0.sender == item.sender }), fresh.contactID == id else {
+            guard let decisions = currentDecisions[item.sender], decisions.count == 1,
+                  let fresh = decisions.first, fresh.contactID == id else {
                 throw Failure("号码归属或标签已变化，请重新扫描：\(item.sender)")
             }
             if item.status == .add && (fresh.status == .alreadySaved || fresh.status == .relabel) { continue }

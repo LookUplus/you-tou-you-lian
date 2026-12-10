@@ -9,7 +9,7 @@ struct PrepareWorkspace: View {
     }
 
     private var catalogReady: Bool {
-        model.isDemo || (model.templateCount > 0 && (!model.usingOfficialCatalog || !model.downloadingCatalog))
+        model.isDemo || model.templateCount > 0
     }
 
     private var readiness: [Bool] {
@@ -165,7 +165,9 @@ struct PrepareWorkspace: View {
     @ViewBuilder
     private var accountActions: some View {
         Button("授权并读取账户") { model.loadAccounts() }
-        Button("打开联系人权限设置") { model.settings("Privacy_Contacts") }
+        if case .unavailable = model.contactState {
+            Button("打开联系人权限设置") { model.settings("Privacy_Contacts") }
+        }
     }
 
     private var catalogCard: some View {

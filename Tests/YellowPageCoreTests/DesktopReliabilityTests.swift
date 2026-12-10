@@ -171,6 +171,33 @@ import AppKit
         m.selected = ["10600000001"]; m.apply(); m.apply(); m.changeMode(.personal); try await finish(m)
         #expect(m.isDemo); #expect(m.records.count == 1); #expect(m.records[0].added == 1)
     }
+    @Test func reviewBulkSelectionRespectsSearchAndOmitsUncertainMatches() async throws {
+        let m = model()
+        m.start(); try await finish(m)
+        m.scan(); try await finish(m)
+        m.selected = []
+        m.search = " 示例银行 "
+        #expect(Set(m.visibleReviewRows.map(\.sender)) == ["10600000001", "10600000003"])
+        m.selected.formUnion(m.bulkReviewSenders(in: m.visibleReviewRows))
+        #expect(m.selected == ["10600000001"])
+
+        m.filter = "待核对"
+        #expect(m.bulkReviewSenders(in: m.visibleReviewRows).isEmpty)
+        m.filter = "已跳过"
+        #expect(m.bulkReviewSenders(in: m.visibleReviewRows).isEmpty)
+        m.search = "无此结果"
+        #expect(m.visibleReviewRows.isEmpty)
+        m.showSelectedReviewRows()
+        #expect(m.visibleReviewRows.map(\.sender) == ["10600000001"])
+
+        m.filter = "标签建议"
+        m.search = "10600000004"
+        #expect(m.bulkReviewSenders(in: m.visibleReviewRows) == ["10600000004"])
+        m.selected.formUnion(m.bulkReviewSenders(in: m.visibleReviewRows))
+        m.showSelectedReviewRows()
+        #expect(Set(m.visibleReviewRows.map(\.sender)) == ["10600000001", "10600000004"])
+        #expect(m.selectedChanges == (added: 1, relabeled: 1))
+    }
     @Test func failedAddUnlocksUIAndShowsRecords() async throws {
         let m = model(); m.start(); try await finish(m); m.scan(); try await finish(m)
         m.writer = "invalid"; m.apply(); try await finish(m)
@@ -196,6 +223,26 @@ import AppKit
         let m = model(); m.start(); try await finish(m); m.changeMode(.personal); try await finish(m)
         m.template = root.appendingPathComponent("bank.vcf"); m.templateCount = 1; m.accountID = "removed-account"; m.scan()
         #expect(!m.busy); #expect(m.plan == nil); #expect(m.notice.contains("读取账户"))
+    }
+    @Test func demoDateChangesDoNotReplacePersonalScanDates() async throws {
+        let firstDate = Date(timeIntervalSince1970: 1_700_000_000)
+        var prefs = DesktopPreferences()
+        prefs.mode = "personal"
+        prefs.templatePath = root.appendingPathComponent("isolated.vcf").path
+        prefs.limitDate = true
+        prefs.since = firstDate
+        prefs.save(to: defaults)
+        let m = model()
+        m.changeMode(.demo); try await finish(m)
+        #expect(!m.limitDate)
+        #expect(!model().limitDate)
+        m.limitDate = true
+        m.since = Date(timeIntervalSince1970: 1_600_000_000)
+        m.invalidate()
+        m.changeMode(.personal); try await finish(m)
+        #expect(m.limitDate)
+        #expect(m.since == firstDate)
+        #expect(DesktopPreferences.load(from: defaults).since == firstDate)
     }
     @Test func resetDemoRestoresInitialState() async throws {
         let m = model(); m.start(); try await finish(m); m.scan(); try await finish(m); m.apply(); try await finish(m)

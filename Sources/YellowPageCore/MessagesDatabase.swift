@@ -30,6 +30,29 @@ public enum MessagesDatabase {
         }
     }
 
+    /// Check the same senders as a contact scan without selecting or decoding message bodies.
+    public static func matchingMessageCount(_ path: String) throws -> Int {
+        try withReadOnlyDatabase(path) { db in
+            let sql = try inboundSQL(db, purpose: .count)
+            var query: OpaquePointer?
+            guard sqlite3_prepare_v2(db, sql, -1, &query, nil) == SQLITE_OK else {
+                throw Failure("无法检查短信访问：\(String(cString: sqlite3_errmsg(db)))")
+            }
+            defer { sqlite3_finalize(query) }
+
+            var count = 0
+            var step = sqlite3_step(query)
+            while step == SQLITE_ROW {
+                if let sender = string(query, 0), TextRules.isSender(sender) {
+                    count += Int(sqlite3_column_int64(query, 1))
+                }
+                step = sqlite3_step(query)
+            }
+            guard step == SQLITE_DONE else { throw Failure("短信访问检查中断，请重试。") }
+            return count
+        }
+    }
+
     public static func cleanupCandidates(_ path: String) throws -> [SMSCleanupCandidate] {
         let candidates: [SMSCleanupCandidate] = try readInbound(path, cleanup: true) { row in
             guard let text = row.text,
@@ -43,13 +66,22 @@ public enum MessagesDatabase {
     /// Rebuild the approved set from the live database inside one read-only transaction.
     public static func deletionTargets(_ path: String, reviewed: [SMSCleanupCandidate]) throws -> [SMSDeletionTarget] {
         let approved = Dictionary(grouping: reviewed.filter(\.supportsAutomation), by: \.id)
+        guard !approved.isEmpty else { return [] }
         return try withReadOnlyDatabase(path) { db in
+            var lastRow: OpaquePointer?
+            guard sqlite3_prepare_v2(db, "SELECT max(ROWID) FROM message", -1, &lastRow, nil) == SQLITE_OK else {
+                throw Failure("无法核对当前短信范围。")
+            }
+            defer { sqlite3_finalize(lastRow) }
+            guard sqlite3_step(lastRow) == SQLITE_ROW else { throw Failure("无法核对当前短信范围。") }
+            let lastMessageID = sqlite3_column_int64(lastRow, 0)
             let targets: [SMSDeletionTarget] = try readInbound(db, cleanup: true) { row in
                 guard let entries = approved[row.id], entries.count == 1, let candidate = entries.first,
                       let text = row.text, let guid = row.guid, !MessageText.normalized(text).isEmpty,
                       candidate.identity == identity(guid: guid, text: text),
                       candidate.sender == row.sender, candidate.date == row.date else { return nil }
-                return SMSDeletionTarget(candidate: candidate, message: text, searches: SMSCleanup.searches(for: candidate, body: text))
+                return SMSDeletionTarget(candidate: candidate, message: text, searches: SMSCleanup.searches(for: candidate, body: text),
+                                         lastMessageIDAtReview: lastMessageID)
             }
             guard !targets.isEmpty else { return [] }
             let wanted = Set(targets.map { MessageText.normalized($0.message) })
@@ -76,14 +108,20 @@ public enum MessagesDatabase {
             }
             defer { sqlite3_finalize(query) }
             sqlite3_bind_int64(query, 1, target.candidate.id)
-            guard sqlite3_step(query) == SQLITE_ROW,
-                  string(query, 0) == expected.guid, string(query, 3) == target.candidate.sender,
+            let step = sqlite3_step(query)
+            guard step != SQLITE_DONE else { return .changed }
+            guard step == SQLITE_ROW else { throw Failure("短信状态读取中断，请重新核对。") }
+            guard string(query, 0) == expected.guid, string(query, 3) == target.candidate.sender,
                   date(from: sqlite3_column_double(query, 4)) == target.candidate.date,
                   string(query, 5) == "SMS", sqlite3_column_int(query, 6) == 0 else { return .changed }
             if sqlite3_column_int(query, 8) != 0 { return .recentlyDeleted }
             guard sqlite3_column_int(query, 7) != 0, let text = body(query, text: 1, archive: 2).text,
                   identity(guid: expected.guid, text: text) == expected else { return .changed }
-            return .active
+            // Messages searches across all senders, services and directions. A message that
+            // arrived after review can make a previously unique visible bubble ambiguous.
+            let expectedBody = MessageText.normalized(text)
+            let arrivals = try activeBodyCounts(db, wanted: [expectedBody], after: target.lastMessageIDAtReview)
+            return arrivals[expectedBody] == nil ? .active : .changed
         }
     }
 
@@ -123,7 +161,9 @@ public enum MessagesDatabase {
         return try read(db)
     }
 
-    private static func readInbound<T>(_ db: OpaquePointer?, cleanup: Bool, collect: (IncomingSMS) -> T?) throws -> [T] {
+    private enum InboundPurpose { case count, matching, cleanup }
+
+    private static func inboundSQL(_ db: OpaquePointer?, purpose: InboundPurpose) throws -> String {
         func columns(_ table:String)->Set<String> {
             var q:OpaquePointer?;var names=Set<String>()
             guard sqlite3_prepare_v2(db,"PRAGMA table_info(\(table))",-1,&q,nil)==SQLITE_OK else {return names};defer{sqlite3_finalize(q)}
@@ -139,26 +179,32 @@ public enum MessagesDatabase {
         let filter=cols.contains("filter_action") ? "coalesce(m.filter_action,0)" : "0"
         let normal=cols.contains("associated_message_type") ? "AND coalesce(m.associated_message_type,0)=0" : ""
         let item=cols.contains("item_type") ? "AND coalesce(m.item_type,0)=0" : ""
-        let guid = cleanup && cols.contains("guid") && columns("chat_recoverable_message_join").contains("message_id")
-            ? "m.guid" : "NULL"
-        let cleanupFilters: String
-        if cleanup {
-            let textOnly = ["cache_has_attachments", "is_audio_message", "is_service_message"].filter(cols.contains)
-                .map { "AND coalesce(m.\($0),0)=0" }
-            let excluded = ["chat_recoverable_message_join", "recoverable_message_part", "message_attachment_join"]
-                .filter { columns($0).contains("message_id") }
-                .map { "AND NOT EXISTS(SELECT 1 FROM \($0) excluded WHERE excluded.message_id=m.ROWID)" }
-            cleanupFilters = (textOnly + excluded).joined(separator: " ")
-        } else {
-            cleanupFilters = ""
+        let hasRecentlyDeleted = columns("chat_recoverable_message_join").contains("message_id")
+        let guid = purpose == .cleanup && cols.contains("guid") && hasRecentlyDeleted ? "m.guid" : "NULL"
+        var exclusions: [String] = []
+        if hasRecentlyDeleted {
+            // Some synced rows can retain an active chat link while they are in Recently Deleted.
+            exclusions.append("AND NOT EXISTS(SELECT 1 FROM chat_recoverable_message_join r WHERE r.message_id=m.ROWID)")
         }
-        let sql="""
-        SELECT h.id,m.date,m.text,m.attributedBody,\(spam),\(filter),m.ROWID,\(guid)
+        if purpose == .cleanup {
+            exclusions += ["cache_has_attachments", "is_audio_message", "is_service_message"].filter(cols.contains)
+                .map { "AND coalesce(m.\($0),0)=0" }
+            exclusions += ["recoverable_message_part", "message_attachment_join"].filter { columns($0).contains("message_id") }
+                .map { "AND NOT EXISTS(SELECT 1 FROM \($0) excluded WHERE excluded.message_id=m.ROWID)" }
+        }
+        let fields = purpose == .count ? "h.id, COUNT(*)" : "h.id,m.date,m.text,m.attributedBody,\(spam),\(filter),m.ROWID,\(guid)"
+        return """
+        SELECT \(fields)
         FROM message m JOIN handle h ON h.ROWID=m.handle_id
-        WHERE m.is_from_me=0 AND m.service='SMS' \(normal) \(item) \(cleanupFilters)
+        WHERE m.is_from_me=0 AND m.service='SMS' \(normal) \(item) \(exclusions.joined(separator: " "))
+        AND abs(CAST(coalesce(m.date,0) AS REAL)) <= \(Double.greatestFiniteMagnitude)
         AND EXISTS(SELECT 1 FROM chat_message_join j WHERE j.message_id=m.ROWID)
-        ORDER BY m.ROWID
+        \(purpose == .count ? "GROUP BY h.id" : "ORDER BY m.ROWID")
         """
+    }
+
+    private static func readInbound<T>(_ db: OpaquePointer?, cleanup: Bool, collect: (IncomingSMS) -> T?) throws -> [T] {
+        let sql = try inboundSQL(db, purpose: cleanup ? .cleanup : .matching)
         var query:OpaquePointer?
         guard sqlite3_prepare_v2(db,sql,-1,&query,nil)==SQLITE_OK else {throw Failure("读取短信失败：\(String(cString:sqlite3_errmsg(db)))")}
         defer {sqlite3_finalize(query)}
@@ -168,7 +214,6 @@ public enum MessagesDatabase {
             guard let sender = string(query, 0) else { continue }
             guard cleanup ? !sender.isEmpty : TextRules.isSender(sender) else { continue }
             let raw=sqlite3_column_double(query,1)
-            guard raw.isFinite else { continue }
             let value = body(query, text: 2, archive: 3)
             let row = IncomingSMS(id: sqlite3_column_int64(query,6), sender: sender, date: date(from: raw), text: value.text,
                                   flagged: sqlite3_column_int(query,4) != 0 || sqlite3_column_int(query,5) == 2,
@@ -179,17 +224,18 @@ public enum MessagesDatabase {
         return rows
     }
 
-    private static func activeBodyCounts(_ db: OpaquePointer?, wanted: Set<String>) throws -> [String: Int] {
+    private static func activeBodyCounts(_ db: OpaquePointer?, wanted: Set<String>, after lastID: Int64? = nil) throws -> [String: Int] {
         // Include every service and direction because Messages search spans them all.
         let sql = """
         SELECT m.text,m.attributedBody FROM message m
-        WHERE EXISTS(SELECT 1 FROM chat_message_join c WHERE c.message_id=m.ROWID)
+        WHERE \(lastID == nil ? "" : "m.ROWID > ?1 AND") EXISTS(SELECT 1 FROM chat_message_join c WHERE c.message_id=m.ROWID)
         """
         var query: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &query, nil) == SQLITE_OK else {
             throw Failure("无法核对短信正文是否唯一。")
         }
         defer { sqlite3_finalize(query) }
+        if let lastID { sqlite3_bind_int64(query, 1, lastID) }
         var counts = [String: Int]()
         var step = sqlite3_step(query)
         while step == SQLITE_ROW {

@@ -10,7 +10,7 @@
 <p align="center">在 Mac 上给企业名片补短信号码、整理电话标签，也能批量清理短信。</p>
 
 <p align="center">
-  <a href="https://github.com/LookUplus/you-tou-you-lian/releases/download/v0.8.0/YouTouYouLian-0.8.0-macOS-Universal-GUI.zip"><strong>下载 0.8.0 · Apple 芯片与 Intel Mac</strong></a>
+  <a href="https://github.com/LookUplus/you-tou-you-lian/releases/download/v0.8.1/YouTouYouLian-0.8.1-macOS-Universal-GUI.zip"><strong>下载 0.8.1 · Apple 芯片与 Intel Mac</strong></a>
   · <a href="https://github.com/LookUplus/you-tou-you-lian/releases/latest">最新发布</a>
   · <a href="CHANGELOG.md">更新日志</a>
   · <a href="图形版使用说明.md">详细使用说明</a>
@@ -20,7 +20,7 @@
 
 ## 下载与安装
 
-下载 `YouTouYouLian-0.8.0-macOS-Universal-GUI.zip`，解压后把「有头有脸.app」放进「应用程序」文件夹。发布页的 **Assets** 提供 App 安装包和 SHA-256 校验文件。[0.8.0 发布页](https://github.com/LookUplus/you-tou-you-lian/releases/tag/v0.8.0)
+下载 `YouTouYouLian-0.8.1-macOS-Universal-GUI.zip`，解压后把「有头有脸.app」放进「应用程序」文件夹。发布页的 **Assets** 提供 App 安装包和 SHA-256 校验文件。[0.8.1 发布页](https://github.com/LookUplus/you-tou-you-lian/releases/tag/v0.8.1)
 
 | 项目 | 当前情况 |
 | --- | --- |
@@ -43,12 +43,12 @@
 | 准备项 | 怎么操作 |
 | --- | --- |
 | 短信访问 | 点「打开完全磁盘访问设置」，在系统设置里添加当前这份 App 并打开开关，然后退出、重新打开 App。以检查结果显示「可以读取」为准。 |
-| 联系人授权与账户 | 点「授权并读取账户」，允许完整访问，再选择导入企业名片的账户。「打开联系人权限设置」只打开设置页面，不会发起首次授权。 |
-| 黄页资料 | 默认从 GitHub 获取 vCards 最新版。也可以点「选择本地文件或文件夹…」，选单个 `.vcf` 或解压后的文件夹。黄页资料仅用于匹配。 |
+| 联系人授权与账户 | 点「授权并读取账户」，允许完整访问，再选择导入企业名片的账户。如果权限受限，可以从这里打开系统设置。 |
+| 黄页资料 | 默认从 GitHub 更新 vCards。已有可用缓存时可以直接扫描。也可以点「选择本地文件或文件夹…」，选单个 `.vcf` 或解压后的文件夹。黄页资料仅用于匹配。 |
 
 ### 3. 核对号码和标签
 
-点击「扫描短信」，在「可添加」核对号码、企业和即将写入的标签。「待核对」显示根据历史签名或名称变体匹配的新号码。「标签建议」显示已有号码的原标签和建议标签。可以按号码、签名或标签搜索。
+点击「扫描短信」，在「可添加」核对号码、企业和即将写入的标签。「待核对」显示根据历史签名或名称变体匹配的新号码。「标签建议」显示已有号码的原标签和建议标签。按 ⌘F 可以搜索号码、签名或标签。批量勾选只作用于当前显示的匹配项，切到「已勾选」可以查看本次要保存的全部变更。
 
 能确定细分签名的 106 号码会使用签名作为标签，其余新号码标为「短信」。已有 95、400 号码按黄页里同企业、同号码的明确用途给出建议。已有细分标签会保留，建议默认等待勾选。
 

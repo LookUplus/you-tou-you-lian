@@ -104,4 +104,32 @@ import Foundation
         #expect(try workspace.history().count == 1)
         #expect(try demoPlan(workspace).additions.count == 2)
     }
+
+    @Test func historyOnlyReadsContactsForUnconfirmedWritesAndWaitsForWriter() throws {
+        let workspace = DesktopWorkspace(mode: .personal, baseDirectory: directory)
+        try FileManager.default.createDirectory(at: workspace.runsDirectory, withIntermediateDirectories: true)
+        let path = workspace.runsDirectory.appendingPathComponent("sample.journal.json").path
+        let lockPath = directory.appendingPathComponent("test.lock").path
+        let person = Person(id: "sample", organization: "示例企业")
+        var journal = Journal(createdAt: Date(), writer: "native", planDigest: "sample",
+                              entries: [JournalEntry(before: person, requested: ["10600000001"], added: [], state: "undone")])
+        var reads = 0
+        func history() throws -> [WorkspaceRecord] {
+            try workspace.history(lockPath: lockPath) { reads += 1; return [person] }
+        }
+        try JSONFile.write(journal, to: path)
+        #expect(try history().first?.undone == true)
+        #expect(reads == 0)
+
+        journal.entries[0].state = "prepared"
+        try JSONFile.write(journal, to: path, overwrite: true)
+        let locked = try withExtendedLifetime(RunLock(path: lockPath)) { try history() }
+        #expect(locked.first?.pending == 1)
+        #expect(reads == 0)
+        #expect(try JSONFile.read(Journal.self, from: path).entries[0].state == "prepared")
+
+        try JSONFile.write(journal, to: workspace.runsDirectory.appendingPathComponent("another.journal.json").path)
+        #expect(try history().map(\.notApplied) == [1, 1])
+        #expect(reads == 1)
+    }
 }

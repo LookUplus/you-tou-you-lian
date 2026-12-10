@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import ApplicationServices
+import Contacts
 import YellowPageCore
 
 // Injectable read boundaries let permission recovery be tested without changing system settings.
@@ -8,6 +9,7 @@ struct PreparationReaders: Sendable {
     var messages: (@Sendable () throws -> Int)? = nil
     var accounts: (@Sendable () throws -> [WorkspaceAccount])? = nil
     var authorization: @Sendable () -> String = { ContactsGateway.authorization }
+    var updateCatalog: @Sendable (OfficialCatalog) async throws -> Int = { try await $0.update() }
 }
 
 enum AccessCheckState: Equatable {
@@ -117,7 +119,10 @@ enum Page: String, CaseIterable, Identifiable {
         usingOfficialCatalog = preferences.templatePath == nil
         template = preferences.templatePath.map { URL(fileURLWithPath: $0) }
         accountID = mode == .personal ? preferences.accountID : ""
-        limitDate = preferences.limitDate; since = preferences.since
+        if mode == .personal {
+            limitDate = preferences.limitDate
+            since = preferences.since
+        }
         worker = WorkspaceWorker(mode: mode, baseDirectory: baseDirectory, readers: readers)
     }
     func savePreferences() {
@@ -146,29 +151,59 @@ enum Page: String, CaseIterable, Identifiable {
     }
     var preparationHint: String {
         if isDemo { return accounts.isEmpty ? "正在准备演示资料…" : "演示已准备好，可以扫描。" }
-        if !messageState.isAvailable { return "请先完成第 1 步，检查能否读取本机短信。" }
+        if !messageState.isAvailable { return "请在「读取本机短信」中检查短信访问。" }
+        if contactState == .available(0) { return "请先在「联系人」App 中添加账户，再回来读取账户。" }
         if !contactState.isAvailable || !accounts.contains(where: { $0.id == accountID }) { return "请点击「授权并读取账户」，再选择导入黄页的账户。" }
+        if usingOfficialCatalog && downloadingCatalog && templateCount == 0 { return "正在读取官方黄页，完成后即可扫描。" }
         if template == nil || templateCount == 0 { return templateStatus }
         return "准备好了，可以扫描短信。"
     }
 
     var isDemo: Bool { mode == .demo }
     var canScan: Bool {
-        !busy && !choosingTemplate && (isDemo || !usingOfficialCatalog || !downloadingCatalog) && accounts.contains { $0.id == accountID }
+        !busy && !choosingTemplate && accounts.contains { $0.id == accountID }
             && (isDemo || (templateCount > 0 && messageState.isAvailable && contactState.isAvailable))
     }
-    var rows: [Decision] {
+    var visibleReviewRows: [Decision] {
         guard let plan else { return [] }
-        return plan.decisions.filter {
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        return plan.decisions.filter { row in
+            let matchesFilter: Bool
             switch filter {
-            case "可添加": return $0.status == .add
-            case "标签建议": return $0.status == .relabel
-            case "待核对": return $0.status == .add && $0.requiresReview == true
-            case "已保存": return $0.status == .alreadySaved
-            case "已跳过": return !$0.isChange && $0.status != .alreadySaved
-            default: return true
+            case "可添加": matchesFilter = row.status == .add
+            case "标签建议": matchesFilter = row.status == .relabel
+            case "待核对": matchesFilter = row.status == .add && row.requiresReview == true
+            case "已勾选": matchesFilter = selected.contains(row.sender)
+            case "已保存": matchesFilter = row.status == .alreadySaved
+            case "已跳过": matchesFilter = !row.isChange && row.status != .alreadySaved
+            default: matchesFilter = true
             }
+            guard matchesFilter else { return false }
+            guard !query.isEmpty else { return true }
+            let fields = [row.sender, row.contactName, row.existingPhone?.value,
+                          row.status == .add ? row.labelForAddition : row.proposedLabel]
+            if fields.contains(where: { $0?.localizedCaseInsensitiveContains(query) == true })
+                || row.signatures.contains(where: { $0.localizedCaseInsensitiveContains(query) }) { return true }
+            return row.existingPhone.map { Self.reviewPhoneLabel($0.label).localizedCaseInsensitiveContains(query) } ?? false
         }
+    }
+
+    static func reviewPhoneLabel(_ label: String?) -> String {
+        guard let label, !label.isEmpty else { return "无标签" }
+        return CNLabeledValue<CNPhoneNumber>.localizedString(forLabel: label)
+    }
+
+    func bulkReviewSenders(in visibleRows: [Decision]) -> Set<String> {
+        let eligible = visibleRows.lazy.filter { row in
+            if self.filter == "标签建议" { return row.status == .relabel }
+            return row.status == .add && row.requiresReview != true
+        }
+        return Set(eligible.map(\.sender))
+    }
+
+    func showSelectedReviewRows() {
+        search = ""
+        filter = "已勾选"
     }
     var targetName: String { accounts.first { $0.id == accountID }?.name ?? "未选择账户" }
     var cleanupRows: [SMSCleanupCandidate] {
@@ -204,8 +239,11 @@ enum Page: String, CaseIterable, Identifiable {
     }
     var selectedChanges: (added: Int, relabeled: Int) {
         guard let plan else { return (0, 0) }
-        return (plan.additions.filter { selected.contains($0.sender) }.count,
-                plan.labelSuggestions.filter { selected.contains($0.sender) }.count)
+        return plan.decisions.reduce(into: (added: 0, relabeled: 0)) { count, row in
+            guard selected.contains(row.sender) else { return }
+            if row.status == .add { count.added += 1 }
+            if row.status == .relabel { count.relabeled += 1 }
+        }
     }
 
     static func changeSummary(added: Int, relabeled: Int) -> String {
@@ -236,7 +274,7 @@ enum Page: String, CaseIterable, Identifiable {
         perform("准备资料…") {
             if self.isDemo { try await self.readAccounts() }
             else {
-                if let template = self.template {
+                if let template = self.template, !self.usingOfficialCatalog || !self.downloadingCatalog {
                     do { self.templateCount = try await self.worker.validateTemplate(template.path); if !self.usingOfficialCatalog { self.templateStatus = "已识别 \(self.templateCount) 家企业" } }
                     catch { self.templateCount = 0; self.templateStatus = DesktopError.message(error) }
                 }
@@ -281,6 +319,7 @@ enum Page: String, CaseIterable, Identifiable {
         demoRemoved = []
         historyWarning = ""; messageState = .unchecked; contactState = .unchecked; page = .prepare; writer = "automatic"
         limitDate = isDemo ? false : preferences.limitDate
+        since = isDemo ? Calendar.current.startOfDay(for: Date()) : preferences.since
         if !isDemo { accountID = preferences.accountID }
         savePreferences()
         notice = isDemo ? "演示数据完全虚构，可以反复扫描、添加和撤销。" : "选择黄页和账户后扫描；添加前会再次请你确认。"
@@ -345,10 +384,15 @@ enum Page: String, CaseIterable, Identifiable {
         Task {
             defer { self.downloadingCatalog = false }
             let cached = try? await self.worker.cachedCatalog(catalog)
+            if !self.isDemo && self.usingOfficialCatalog {
+                self.template = cached == nil ? nil : catalog.file
+                self.templateCount = cached ?? 0
+                if let cached { self.templateStatus = "已载入缓存 · \(cached) 家企业，正在检查更新…" }
+            }
             var count = cached
             var status = ""
             do {
-                count = try await catalog.update()
+                count = try await self.readers.updateCatalog(catalog)
                 status = "已获取最新官方黄页 · \(count ?? 0) 家企业"
             } catch {
                 status = cached.map { "在线更新失败，使用上次缓存 · \($0) 家企业" }
@@ -359,7 +403,8 @@ enum Page: String, CaseIterable, Identifiable {
             self.template = count == nil ? nil : catalog.file
             self.templateCount = count ?? 0
             self.templateStatus = status
-            self.invalidate()
+            // A reviewed plan retains the catalog evidence used by its own scan.
+            // A background refresh applies to the next scan without clearing that selection.
         }
     }
 
@@ -463,13 +508,7 @@ enum Page: String, CaseIterable, Identifiable {
             )
             self.cleanupResults?.removeAll { result.removed.contains($0.id) }
             self.cleanupSelection.subtract(result.removed)
-            let skipped = reviewed.count - targets.count + result.skipped
-            var summary = "已移到「最近删除」\(result.removed.count) 条。"
-            if skipped > 0 { summary += " 跳过 \(skipped) 条无法核对的短信。" }
-            if let reason = result.stopped {
-                summary += " 还有 \(reviewed.count - result.removed.count) 条待处理。\(reason)"
-            }
-            self.cleanupNotice = summary
+            self.cleanupNotice = result.summary(reviewedCount: reviewed.count, targetCount: targets.count)
         }
     }
 
@@ -514,7 +553,7 @@ enum Page: String, CaseIterable, Identifiable {
             // Recheck immediately before scanning too: permissions may have changed while the window stayed open.
             if !self.isDemo {
                 await self.refreshMessages()
-                guard self.messageState.isAvailable else { self.page = .prepare; self.notice = "短信暂时无法读取，请按第 1 步的提示重新检查。"; return }
+                guard self.messageState.isAvailable else { self.page = .prepare; self.notice = "短信暂时无法读取，请在「读取本机短信」中重新检查。"; return }
                 let originalAccount = self.accountID
                 do { try await self.readAccounts() }
                 catch { self.page = .prepare; throw error }

@@ -57,6 +57,26 @@ struct LocalMatchingTests {
         #expect(TextRules.signature("\u{fffc}［云岸出行］内容") == "云岸出行")
     }
 
+    @Test func groupingKeepsCountsDatesAndHistoricalConflictsAcrossNumberFormats() throws {
+        let rows = [row("云岸出行", from: new, daysAgo: 2), row("云岸出行", from: "+86 " + new),
+                    row("另一企业", from: "0086 " + new, daysAgo: 90)]
+        let result = try plan(rows, people: [brand])
+        let decision = try #require(result.decisions.first)
+        #expect(result.decisions.count == 1)
+        #expect(decision.sender == new)
+        #expect(decision.messageCount == 3)
+        #expect(decision.lastDate == now)
+        #expect(decision.status == .conflictingSignatures)
+    }
+
+    @Test func ambiguousRefreshedRecordsCannotAuthorizeAWrite() throws {
+        let original = try plan([row("云岸出行", from: new)], people: [brand])
+        var refreshed = original
+        refreshed.decisions += original.decisions
+        #expect(throws: Failure.self) { try Planner.validateForApply(original, refreshed: refreshed, people: [brand]) }
+        #expect(throws: Failure.self) { try Planner.validateForApply(original, refreshed: original, people: [brand, brand]) }
+    }
+
     @Test func changedAliasEvidenceInvalidatesAReviewedPlan() throws {
         let first = try plan([row("云岸接送", from: saved), row("云岸接送", from: new)], people: [brand])
         let second = try plan([row("云岸接送", from: saved, flagged: true), row("云岸接送", from: new)], people: [brand])

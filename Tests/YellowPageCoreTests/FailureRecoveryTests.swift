@@ -7,6 +7,7 @@ private final class InterruptedContacts: ContactRepository {
     var writeCount = 0
     var failureAt = 2
     var failAfterWrite = false
+    var readback: (Person) -> Person = { $0 }
     init(_ people: [Person]) { peopleList = people }
     func people() throws -> [Person] { peopleList }
     func replacePhones(of expected: Person, with phones: [Phone]) throws -> Person {
@@ -15,7 +16,7 @@ private final class InterruptedContacts: ContactRepository {
         if writeCount == failureAt && !failAfterWrite { throw Failure("保存前中断") }
         peopleList[index].phones = phones.map { $0.id.hasPrefix("new:") ? Phone(id: UUID().uuidString, label: $0.label, value: $0.value) : $0 }
         if writeCount == failureAt && failAfterWrite { throw Failure("写入后中断") }
-        return peopleList[index]
+        return readback(peopleList[index])
     }
 }
 
@@ -54,6 +55,24 @@ private final class InterruptedContacts: ContactRepository {
         _ = try MutationEngine.undo(journalPath: path, repository: repo)
         #expect(repo.peopleList == people)
         #expect(try JSONFile.read(Journal.self, from: path).entries.allSatisfy { $0.state == "undone" })
+    }
+    @Test func undoWithWrongCardReadbackStopsBeforeNextContactAndCanResume() throws {
+        let plan = try plan()
+        let repository = InterruptedContacts(people)
+        repository.failureAt = -1
+        let path = root.appendingPathComponent("readback.json").path
+        try MutationEngine.apply(plan.additions, plan: plan, repository: repository, writer: "native", journalPath: path)
+        repository.readback = { contact in
+            var moved = contact
+            moved.container = "different-account"
+            return moved
+        }
+        #expect(throws: (any Error).self) { try MutationEngine.undo(journalPath: path, repository: repository) }
+        #expect(try JSONFile.read(Journal.self, from: path).entries.map(\.state) == ["applied", "applied"])
+        #expect(repository.peopleList[1].phones.count == 2)
+        repository.readback = { $0 }
+        try MutationEngine.undo(journalPath: path, repository: repository)
+        #expect(repository.peopleList == people)
     }
     @Test func editedSecondContactPreventsAnyUndoBeforeFirstRemoval() throws {
         let p = try plan(); let repo = InterruptedContacts(people); repo.failureAt = -1

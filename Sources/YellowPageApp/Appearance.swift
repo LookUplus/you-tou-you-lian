@@ -166,14 +166,22 @@ struct WorkspaceSearch: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
         HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass")
-                .foregroundStyle(Palette.secondary(in: scheme))
-                .accessibilityHidden(true)
+            Button { focused = true } label: {
+                Image(systemName: "magnifyingglass")
+                    .foregroundStyle(Palette.secondary(in: scheme))
+            }
+            .buttonStyle(.plain)
+            .keyboardShortcut("f", modifiers: .command)
+            .accessibilityLabel("查找")
+            .help("查找（⌘F）")
             TextField(prompt, text: $text)
                 .textFieldStyle(.plain)
                 .font(.callout)
                 .focused($focused)
                 .accessibilityLabel(prompt)
+                .onExitCommand {
+                    if text.isEmpty { focused = false } else { text = "" }
+                }
             if !text.isEmpty {
                 Button {
                     text = ""

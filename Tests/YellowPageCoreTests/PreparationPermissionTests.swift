@@ -43,6 +43,44 @@ private final class AccessFixture: @unchecked Sendable {
         while m.busy && Date() < deadline { try await Task.sleep(nanoseconds: 10_000_000) }
         #expect(!m.busy)
     }
+    @Test(arguments: [false, true])
+    func cachedCatalogAllowsScanningWhileOfflineRefreshFinishes(switchToLocal: Bool) async throws {
+        access.configure(messages: true, contacts: true)
+        var prefs = DesktopPreferences.load(from: defaults)
+        prefs.templatePath = nil
+        prefs.save(to: defaults)
+        let catalog = OfficialCatalog(directory: root.appendingPathComponent("Catalog"))
+        let local = root.appendingPathComponent("bank.vcf")
+        _ = try catalog.replaceCache(with: Data(contentsOf: local))
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        defer { release.finish() }
+        var readers = access.readers
+        readers.updateCatalog = { _ in
+            for await _ in gate { break }
+            throw URLError(.notConnectedToInternet)
+        }
+        let m = AppModel(defaults: defaults, baseDirectory: root, readers: readers)
+        m.start()
+        try await finish(m)
+        let deadline = Date().addingTimeInterval(8)
+        while m.templateCount == 0 && Date() < deadline { try await Task.sleep(nanoseconds: 10_000_000) }
+        #expect(m.downloadingCatalog)
+        #expect(m.canScan)
+        #expect(m.template == catalog.file)
+        if switchToLocal { m.selectTemplate(local); try await finish(m) }
+        let demo = DesktopWorkspace(mode: .demo, baseDirectory: root)
+        m.plan = try demo.scan(template: nil, container: "demo", since: .distantPast)
+        let selected = try #require(m.plan?.additions.first?.sender)
+        m.selected = [selected]
+        release.finish()
+        while m.downloadingCatalog && Date() < deadline { try await Task.sleep(nanoseconds: 10_000_000) }
+        #expect(!m.downloadingCatalog)
+        #expect(m.canScan)
+        #expect(m.template == (switchToLocal ? local : catalog.file))
+        #expect(m.plan != nil)
+        #expect(m.selected == [selected])
+        #expect(m.templateStatus.contains("缓存") == !switchToLocal)
+    }
     @Test func missingAccessBlocksScanAndRetryWithZeroSMSUnlocksIt() async throws {
         access.configure(messages: false, contacts: true)
         let m = model(); m.start(); try await finish(m)

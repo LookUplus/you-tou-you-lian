@@ -6,6 +6,20 @@ struct MessageBatchReport {
     var attempted = 0
     var skipped = 0
     var stopped: String?
+
+    func summary(reviewedCount: Int, targetCount: Int) -> String {
+        var text = "已移到「最近删除」\(removed.count) 条。"
+        let skippedCount = reviewedCount - targetCount + skipped
+        if skippedCount > 0 { text += " 跳过 \(skippedCount) 条无法核对的短信。" }
+        if let stopped {
+            let unconfirmed = attempted - removed.count - skipped
+            if unconfirmed > 0 { text += " \(unconfirmed) 条结果未确认。" }
+            let remaining = targetCount - attempted
+            if remaining > 0 { text += " \(remaining) 条尚未处理。" }
+            text += " " + stopped
+        }
+        return text
+    }
 }
 
 @MainActor enum MessageBatch {

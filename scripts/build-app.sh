@@ -14,6 +14,9 @@ fi
 if [[ ! -x "$YELLOWPAGE_XCODE/usr/bin/actool" ]]; then
     YELLOWPAGE_XCODE=/Applications/Xcode.app/Contents/Developer
 fi
+if [[ -z "${DEVELOPER_DIR:-}" && -x "$YELLOWPAGE_XCODE/usr/bin/actool" ]]; then
+    export DEVELOPER_DIR="$YELLOWPAGE_XCODE"
+fi
 
 YELLOWPAGE_BUILD_OPTIONS=(-c release --disable-sandbox)
 if [[ "${1:-}" == --universal ]]; then

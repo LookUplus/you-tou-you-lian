@@ -86,7 +86,10 @@ func run() throws {
         guard rest.isEmpty else { throw Failure("doctor 不接受参数。") }
         print("macOS：\(ProcessInfo.processInfo.operatingSystemVersionString)")
         print("通讯录：\(ContactsGateway.authorization)")
-        do { let rows = try MessagesDatabase.read(MessagesDatabase.defaultPath); print("信息数据库：只读访问正常（\(rows.count) 条符合范围的短信）") }
+        do {
+            let count = try MessagesDatabase.matchingMessageCount(MessagesDatabase.defaultPath)
+            print("信息数据库：只读访问正常（\(count) 条符合范围的短信）")
+        }
         catch { print("信息数据库：\(error)") }
         print("需要完整通讯录权限时运行 accounts。不会修改系统权限、代理或 iCloud 设置。")
     case "accounts":

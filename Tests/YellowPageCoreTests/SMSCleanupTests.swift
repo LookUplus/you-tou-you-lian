@@ -34,6 +34,14 @@ struct SMSCleanupTests {
         #expect(candidate("【示例服务】回复TD退订。") == nil)
     }
 
+    @Test func promotionRequiresDistinctOfferSignalsAndKeepsDeliveryAndRefundNotices() {
+        #expect(candidate("【示例商家】你的优惠券已到账，优惠券可在账户里查看。") == nil)
+        #expect(candidate("【示例快递】您的包裹已签收。附赠优惠券，回复T退订。") == nil)
+        #expect(candidate("【示例商家】退款已到账。限时优惠，回复T退订。") == nil)
+        #expect(candidate("【示例商家】会员专享优惠，领券可用。")?.category == .promotion)
+        #expect(candidate("【示例商家】优惠券，回复T退订。")?.category == .promotion)
+    }
+
     @Test func cleanupReadsInboundTextSMSOnlyAndSkipsRecoverableMessages() throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".db")
         defer { try? FileManager.default.removeItem(at: file) }
@@ -98,6 +106,14 @@ struct SMSCleanupTests {
         #expect(targets.map(\.candidate.id) == [3])
         let target = try #require(targets.first)
         #expect(try MessagesDatabase.deletionState(file.path, target: target) == .active)
+        // An unrelated arrival must not interrupt the batch. A new duplicate in any
+        // conversation can take the place of the target in the Messages search UI.
+        try execute("INSERT INTO message VALUES ('late','另一条短信。',NULL,2,50,1,'iMessage'); INSERT INTO chat_message_join VALUES(5)")
+        #expect(try MessagesDatabase.deletionState(file.path, target: target) == .active)
+        try execute("INSERT INTO message VALUES ('late-copy','【示例银行】验证码为   522522。',NULL,2,60,1,'iMessage'); INSERT INTO chat_message_join VALUES(6)")
+        #expect(try MessagesDatabase.deletionState(file.path, target: target) == .changed)
+        try execute("DELETE FROM chat_message_join WHERE message_id=6")
+        #expect(try MessagesDatabase.deletionState(file.path, target: target) == .active)
         try execute("DELETE FROM chat_message_join WHERE message_id=3")
         #expect(try MessagesDatabase.deletionState(file.path, target: target) == .changed)
         try execute("INSERT INTO chat_recoverable_message_join VALUES(3)")
@@ -157,7 +173,7 @@ struct SMSCleanupTests {
             let text = "【示例银行】验证码为 12345\(index)。"
             let candidate = try #require(SMSCleanup.candidate(id: Int64(index), sender: "10600000011",
                                                              date: Date(), body: text))
-            return SMSDeletionTarget(candidate: candidate, message: text, searches: [])
+            return SMSDeletionTarget(candidate: candidate, message: text, searches: [], lastMessageIDAtReview: Int64(count))
         }
     }
 
@@ -176,6 +192,10 @@ struct SMSCleanupTests {
         #expect(report.attempted == 3)
         #expect(report.skipped == 1)
         #expect(report.stopped != nil)
+        let summary = report.summary(reviewedCount: 5, targetCount: 4)
+        #expect(summary.contains("跳过 2 条"))
+        #expect(summary.contains("1 条结果未确认"))
+        #expect(summary.contains("1 条尚未处理"))
     }
 
     @MainActor @Test func batchContinuesThroughSeveralConfirmedMessagesAndWaitsForRecoveryRecord() async throws {
@@ -212,5 +232,8 @@ struct SMSCleanupTests {
         #expect(report.removed == [1])
         #expect(report.attempted == 1)
         #expect(report.stopped != nil)
+        let summary = report.summary(reviewedCount: 2, targetCount: 2)
+        #expect(summary.contains("1 条尚未处理"))
+        #expect(!summary.contains("结果未确认"))
     }
 }

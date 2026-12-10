@@ -14,14 +14,13 @@ enum SignatureMatcher {
     }
 
     /// Only existing, uniquely owned 106 numbers with consistent, readable history can teach an alias.
-    static func learnedOwners(groups: [String: [Observation]], owners: [String: Set<String>], now: Date) -> [String: Set<String>] {
+    static func learnedOwners(histories: [String: SenderHistory], owners: [String: Set<String>]) -> [String: Set<String>] {
         var evidence: [String: Set<String>] = [:]
-        for (sender, rows) in groups {
-            guard let assigned = owners[sender], assigned.count == 1,
-                  !rows.contains(where: { $0.flagged || $0.decodingFailed || $0.signature == nil }) else { continue }
-            let keys = Set(rows.compactMap(\.signature).map(key))
-            guard keys.count == 1, let alias = keys.first, alias.count >= 2,
-                  rows.contains(where: { $0.date <= now }) else { continue }
+        for (sender, history) in histories {
+            guard let assigned = owners[sender], assigned.count == 1, history.hasPastMessage,
+                  !history.flagged, !history.decodingFailed, !history.unsigned else { continue }
+            let keys = Set(history.signatures.map(key))
+            guard keys.count == 1, let alias = keys.first, alias.count >= 2 else { continue }
             evidence[alias, default: []].formUnion(assigned)
         }
         return evidence
