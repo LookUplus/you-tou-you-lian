@@ -10,7 +10,7 @@
 <p align="center">在 Mac 上给企业名片补短信号码、整理电话标签，也能批量清理短信。</p>
 
 <p align="center">
-  <a href="https://github.com/LookUplus/you-tou-you-lian/releases/download/v0.8.1/YouTouYouLian-0.8.1-macOS-Universal-GUI.zip"><strong>下载 0.8.1 · Apple 芯片与 Intel Mac</strong></a>
+  <a href="https://github.com/LookUplus/you-tou-you-lian/releases/download/v0.8.2/YouTouYouLian-0.8.2-macOS-Universal-GUI.zip"><strong>下载 0.8.2 · Apple 芯片与 Intel Mac</strong></a>
   · <a href="https://github.com/LookUplus/you-tou-you-lian/releases/latest">最新发布</a>
   · <a href="CHANGELOG.md">更新日志</a>
   · <a href="图形版使用说明.md">详细使用说明</a>
@@ -20,7 +20,7 @@
 
 ## 下载与安装
 
-下载 `YouTouYouLian-0.8.1-macOS-Universal-GUI.zip`，解压后把「有头有脸.app」放进「应用程序」文件夹。发布页的 **Assets** 提供 App 安装包和 SHA-256 校验文件。[0.8.1 发布页](https://github.com/LookUplus/you-tou-you-lian/releases/tag/v0.8.1)
+下载 `YouTouYouLian-0.8.2-macOS-Universal-GUI.zip`，解压后把「有头有脸.app」放进「应用程序」文件夹。发布页的 **Assets** 提供 App 安装包和 SHA-256 校验文件。[0.8.2 发布页](https://github.com/LookUplus/you-tou-you-lian/releases/tag/v0.8.2)
 
 | 项目 | 当前情况 |
 | --- | --- |
@@ -64,7 +64,7 @@
 
 1. 在「自己的数据」打开「短信清理」，按取件码、验证码或推广查看候选短信。扫描需要完全磁盘访问权限，摘要会遮住识别到的短码。
 2. 第一次使用时点「前往授权」，允许当前版本操作「信息」。系统设置中的页面可能叫「设备控制和数据访问」或「辅助功能」。返回后可先点「试定位」。
-3. 勾选要清理的短信，点「清理所选…」，再确认「移到最近删除」。处理时保持「信息」在前台。App 每核对完一条再继续，底部会显示进度和结果。
+3. 勾选要清理的短信，点「清理所选…」。核对窗口会列出全部已选短信，搜索结果外的也会单独标明。在这里可以逐条取消，确认条数后再点「移到最近删除」。处理时保持「信息」在前台，底部会显示进度和结果。
 
 切换到其他 App 可以停止清理，未清理的候选项仍保留勾选。开启 iCloud 云端信息时，删除会同步到启用该功能的设备。短信可在「信息」的「最近删除」中恢复。[Apple 的删除与恢复说明](https://support.apple.com/zh-hans/guide/messages/icht1035/mac)
 

@@ -145,10 +145,10 @@ public enum ContactsScript {
         """
         tell application id "com.apple.AddressBook"
             if unsaved then error "「联系人」App 有未保存的编辑，请先保存或取消。"
-            set matches to every person whose organization is \(literal(expected.organization))
-            if (count of matches) is not 1 then error "「联系人」App 内同名名片不唯一，已停止。"
+            set matches to every person whose id is \(literal(expected.id))
+            if (count of matches) is not 1 then error "无法唯一定位选定账户的名片，请重新扫描。"
             set targetCard to item 1 of matches
-            if id of targetCard is not \(literal(expected.id)) then error "名片标识不一致，已停止。"
+            if organization of targetCard is not \(literal(expected.organization)) then error "名片的公司名称已变化，请重新扫描。"
         """
     }
     public static func replacementScript(_ expected: Person, phones: [Phone]) -> String {

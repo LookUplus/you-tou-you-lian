@@ -25,6 +25,17 @@ struct SMSCleanupTests {
         #expect(candidate("新设备登录，请在 App 内查看验证码。") == nil)
     }
 
+    @Test func previewMasksEveryVerificationAndPickupCodeIncludingUnlabelledAlternatives() throws {
+        let verification = try #require(candidate("【示例】验证码 Ａ１２３４Ｂ，备用验证码 C5678D，或 E9876F、Q7ABC。备用码 XADK。"))
+        #expect(verification.category == .verification)
+        #expect(verification.preview.components(separatedBy: "••••").count == 6)
+        #expect(!verification.preview.contains("C5678D"))
+        let pickup = try #require(candidate("【示例驿站】快递取件码 123、456，备用取货码 B1--C2。登录验证码 D8765E。"))
+        #expect(pickup.category == .pickup)
+        #expect(pickup.preview.components(separatedBy: "••••").count == 5)
+        #expect(pickup.preview.contains("备用取货码"))
+    }
+
     @Test func promotionNeedsMarketingContextAndProtectsTransactionalNotices() {
         #expect(candidate("【示例商城】特惠满 100 元减 20 元，回T退订。")?.category == .promotion)
         #expect(candidate("【示例商城】限时抢购，领券立减 20 元。")?.category == .promotion)
@@ -73,6 +84,8 @@ struct SMSCleanupTests {
         let found = try MessagesDatabase.cleanupCandidates(file.path)
         #expect(found.map(\.id) == [8, 1])
         #expect(found.map(\.category) == [.promotion, .verification])
+        #expect(found.allSatisfy { !$0.supportsAutomation })
+        #expect(try MessagesDatabase.deletionTargets(file.path, reviewed: found).isEmpty)
         #expect(try MessagesDatabase.read(file.path).allSatisfy { $0.sender == "10600000011" })
     }
 
@@ -120,6 +133,53 @@ struct SMSCleanupTests {
         #expect(try MessagesDatabase.deletionState(file.path, target: target) == .recentlyDeleted)
         try execute("UPDATE message SET guid='replacement' WHERE ROWID=3")
         #expect(try MessagesDatabase.deletionState(file.path, target: target) == .changed)
+    }
+
+    @Test(arguments: [false, true])
+    func executionRechecksRestoredOrEditedDuplicatesAndNewAttachments(usingWAL: Bool) throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("test.db")
+        var db: OpaquePointer?
+        try #require(sqlite3_open(file.path, &db) == SQLITE_OK)
+        defer { sqlite3_close(db) }
+        func run(_ sql: String) throws { try #require(sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK) }
+        if usingWAL { try run("PRAGMA journal_mode=WAL") }
+        try run("""
+        CREATE TABLE handle(id TEXT);
+        CREATE TABLE message(guid TEXT, text TEXT, attributedBody BLOB, handle_id INTEGER, date REAL,
+                             is_from_me INTEGER, service TEXT, cache_has_attachments INTEGER);
+        CREATE TABLE chat_message_join(message_id INTEGER);
+        CREATE TABLE chat_recoverable_message_join(message_id INTEGER);
+        CREATE TABLE message_attachment_join(message_id INTEGER);
+        INSERT INTO handle VALUES('10600000011'),('10600000022');
+        INSERT INTO message VALUES
+            ('target','【示例】验证码 123456。',NULL,1,10,0,'SMS',0),
+            ('old','【示例】验证码 123456。',NULL,2,20,0,'SMS',0),
+            ('other','其他信息。',NULL,2,30,1,'iMessage',0);
+        INSERT INTO chat_message_join VALUES(1),(3);
+        INSERT INTO chat_recoverable_message_join VALUES(2);
+        """)
+        let reviewed = try MessagesDatabase.cleanupCandidates(file.path)
+        let target = try #require(MessagesDatabase.deletionTargets(file.path, reviewed: reviewed).first)
+        func expectState(_ state: SMSDeletionState) throws {
+            #expect(try MessagesDatabase.deletionState(file.path, target: target) == state)
+            #expect(try MessagesDatabase.deletionTargets(file.path, reviewed: reviewed).isEmpty == (state == .changed))
+        }
+        try expectState(.active)
+        try run("DELETE FROM chat_recoverable_message_join; INSERT INTO chat_message_join VALUES(2)")
+        try expectState(.changed)
+        try run("DELETE FROM chat_message_join WHERE message_id=2")
+        try expectState(.active)
+        try run("UPDATE message SET text='【示例】验证码   123456。' WHERE ROWID=3")
+        try expectState(.changed)
+        try run("UPDATE message SET text='其他信息。' WHERE ROWID=3; INSERT INTO message_attachment_join VALUES(1)")
+        try expectState(.changed)
+        try run("DELETE FROM message_attachment_join; UPDATE message SET cache_has_attachments=1 WHERE ROWID=1")
+        try expectState(.changed)
+        try run("UPDATE message SET cache_has_attachments=0 WHERE ROWID=1")
+        try expectState(.active)
     }
 
     @Test func bubblesMatchFullBodyAndTime() {
@@ -173,7 +233,7 @@ struct SMSCleanupTests {
             let text = "【示例银行】验证码为 12345\(index)。"
             let candidate = try #require(SMSCleanup.candidate(id: Int64(index), sender: "10600000011",
                                                              date: Date(), body: text))
-            return SMSDeletionTarget(candidate: candidate, message: text, searches: [], lastMessageIDAtReview: Int64(count))
+            return SMSDeletionTarget(candidate: candidate, message: text, searches: [], review: nil)
         }
     }
 

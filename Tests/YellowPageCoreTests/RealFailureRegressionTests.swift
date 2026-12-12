@@ -27,6 +27,26 @@ import Testing
         #expect(!ContactsScript.scriptErrorMessage(number:-2700,message:"号码标签已变化").contains("自动化"))
         #expect(ContactsScript.scriptErrorMessage(number:-1743,message:"Not authorized").contains("自动化"))
     }
+    @Test(arguments: ["icloud", "local"])
+    func sameOrganizationAcrossAccountsUsesSelectedCardID(_ account: String) throws {
+        let cards = ["icloud", "local"].map {
+            Person(id: "\($0)-card:ABPerson", container: $0, organization: "示例商店")
+        }
+        let config = ScanConfiguration(database: "fixture", since: .distantPast, container: account,
+                                       catalogNames: ["示例商店"], useLocalHistory: true)
+        let plan = try Planner.make(observations: [Observation(sender: "10600000001", date: Date(), signature: "示例商店")],
+                                    people: cards, config: config)
+        let row = try #require(plan.additions.first)
+        let selected = try #require(row.before)
+        #expect(selected.id == "\(account)-card:ABPerson")
+        let source = ContactsScript.replacementScript(selected, phones: [Phone(id: "new:fixture", value: row.sender)])
+        #expect(source.contains("every person whose id is " + ContactsScript.literal(selected.id)))
+        #expect(!source.contains("every person whose organization"))
+        #expect(source.contains("if organization of targetCard is not " + ContactsScript.literal(selected.organization)))
+        let script = try #require(NSAppleScript(source: source))
+        var error: NSDictionary?
+        #expect(script.compileAndReturnError(&error))
+    }
     @Test(arguments:[26,27]) func automaticModeAvoidsKnownNativeFailure(_ major:Int) {
         #expect(ContactsGateway.resolvedWriter("automatic",systemMajor:major)=="contacts-app")
         #expect(ContactsGateway.resolvedWriter("native",systemMajor:major)=="native")

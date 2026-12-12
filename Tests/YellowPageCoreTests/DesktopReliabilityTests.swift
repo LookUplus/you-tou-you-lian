@@ -259,11 +259,58 @@ import AppKit
         let ids = Set(initial.filter { $0.category == .verification }.map(\.id))
         #expect(!ids.isEmpty)
         #expect(m.cleanupSelection == ids)
-        m.deleteReviewedMessages(); try await finish(m)
+        m.beginCleanupReview()
+        let review = try #require(m.cleanupReview)
+        m.deleteReviewedMessages(reviewID: review.id); try await finish(m)
         #expect(m.cleanupSelection.isEmpty)
         m.scanCleanup(); try await finish(m)
         #expect(m.cleanupResults?.map(\.id) == initial.filter { !ids.contains($0.id) }.map(\.id))
         #expect(m.records.isEmpty)
+    }
+    @Test func cleanupSheetIncludesHiddenSelectionsAndOnlyCommitsConfirmedRows() async throws {
+        let m = model()
+        m.start(); try await finish(m)
+        m.scanCleanup(); try await finish(m)
+        let original = m.cleanupRows
+        #expect(original.count == 2)
+        m.selectVisibleCleanup()
+        let first = try #require(original.first)
+        m.cleanupQuery = first.sender
+        #expect(m.cleanupRows.map(\.id) == [first.id])
+        m.beginCleanupReview()
+        let partial = try #require(m.cleanupReview)
+        #expect(partial.rows.map(\.id) == original.map(\.id))
+        #expect(partial.outsideSearch == Set(original.dropFirst().map(\.id)))
+        m.cleanupReview = nil
+        m.cleanupQuery = "无匹配短信"
+        #expect(m.cleanupRows.isEmpty)
+        m.beginCleanupReview()
+        let review = try #require(m.cleanupReview)
+        #expect(review.outsideSearch == m.cleanupSelection)
+        m.deleteReviewedMessages(reviewID: partial.id)
+        #expect(!m.busy && m.cleanupReview?.id == review.id)
+        m.deleteReviewedMessages(reviewID: review.id, excluding: m.cleanupSelection)
+        #expect(!m.busy && m.cleanupSelection.count == 2)
+        m.deleteReviewedMessages(reviewID: review.id, excluding: [first.id]); try await finish(m)
+        #expect(m.cleanupReview == nil && m.cleanupSelection.isEmpty)
+        #expect(m.cleanupResults?.filter { $0.category == .pickup }.map(\.id) == [first.id])
+    }
+
+    @Test func resettingDemoClearsCleanupSearchCategoryAndConfirmation() async throws {
+        let m = model()
+        m.start(); try await finish(m)
+        m.scanCleanup(); try await finish(m)
+        m.selectCleanupCategory(.promotion); m.selectVisibleCleanup()
+        m.cleanupQuery = "无匹配短信"
+        m.beginCleanupReview()
+        let old = try #require(m.cleanupReview)
+        m.resetDemo(); try await finish(m)
+        m.scanCleanup(); try await finish(m)
+        #expect(m.cleanupCategory == .pickup && m.cleanupQuery.isEmpty && m.cleanupRows.count == 2)
+        #expect(m.cleanupSelection.isEmpty && m.cleanupReview == nil)
+        m.selectVisibleCleanup()
+        m.deleteReviewedMessages(reviewID: old.id)
+        #expect(!m.busy && m.cleanupRows.count == 2)
     }
 }
 

@@ -28,7 +28,12 @@ public enum Planner {
         let byName=Dictionary(grouping:targets,by:{TextRules.name($0.organization)})
         let catalog=config.catalogNames.map{Set($0.map(TextRules.name))}
         var owners=[String:Set<String>]()
-        for p in people { for n in p.phones {owners[TextRules.phone(n.value),default:[]].insert(p.id)} }
+        for person in people {
+            for phone in person.phones {
+                guard let number = TextRules.dialableNumber(phone.value) else { continue }
+                owners[number, default: []].insert(person.id)
+            }
+        }
         let until = now.addingTimeInterval(86400)
         var histories = [String: SenderHistory]()
         for row in observations {
@@ -75,7 +80,7 @@ public enum Planner {
                         } else if assigned.contains(person.id) {
                             d.status = .alreadySaved
                             d.reason = "已经保存，不重复添加"
-                            let fields = person.phones.filter { TextRules.phone($0.value) == sender }
+                            let fields = person.phones.filter { TextRules.dialableNumber($0.value) == sender }
                             if fields.count == 1, let phone = fields.first, TextRules.isSender(phone.value),
                                NumberLabels.isGenericSMS(phone.label),
                                let label = NumberLabels.smsLabel(signatures: signatures, organization: person.organization),
@@ -128,7 +133,7 @@ public enum Planner {
                                                 catalog: [CatalogPhone], now: Date) -> [Decision] {
         let sources = Dictionary(grouping: catalog, by: \.number)
         return targets.flatMap { person in
-            let byNumber = Dictionary(grouping: person.phones, by: { TextRules.phone($0.value) })
+            let byNumber = Dictionary(grouping: person.phones, by: { TextRules.dialableNumber($0.value) })
             return person.phones.compactMap { phone -> Decision? in
                 guard let number = NumberLabels.serviceNumber(phone.value),
                       owners[number] == [person.id], byNumber[number]?.count == 1,
@@ -150,7 +155,7 @@ public enum Planner {
         let currentDecisions = Dictionary(grouping: refreshed.decisions, by: \.sender)
         var result=[Decision]()
         for item in changes {
-            guard item.sender == TextRules.phone(item.sender), let id = item.contactID,
+            guard item.sender == TextRules.dialableNumber(item.sender), let id = item.contactID,
                   let old = item.before, old.id == id, old.container == plan.configuration.container,
                   let contacts = currentPeople[id], contacts.count == 1, let current = contacts.first,
                   current.organization == item.contactName, current.isCompany,

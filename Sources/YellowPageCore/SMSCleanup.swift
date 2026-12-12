@@ -35,7 +35,7 @@ public struct SMSDeletionTarget: Sendable {
     public let candidate: SMSCleanupCandidate
     public let message: String
     public let searches: [String]
-    let lastMessageIDAtReview: Int64
+    let review: MessagesDatabase.DeletionReview?
 }
 
 public enum SMSDeletionState: Equatable, Sendable {
@@ -64,24 +64,22 @@ enum SMSCleanup {
     private static let promotion = regex(#"限时抢购|限时优惠|特惠|专享优惠|优惠券|领券|折扣|满\s*\d+\s*元?减|立减|促销|抢购|\bsale\b|discount|coupon|special offer"#)
     private static let unsubscribe = regex(#"(?:回复|回)[ ]*(?:TD|T|N|STOP)[ ]*(?:可|即可)?(?:退订|拒收)|(?:退订|拒收)(?:请)?(?:回复|回)[ ]*(?:TD|T|N|STOP)\b|reply\s+stop\b"#)
     private static let receipt = regex(#"退款成功|退款已到账|支付成功|扣款成功|还款成功|还款提醒|还款日|账单金额|账单已出|账户变动|消费人民币|签收成功|已签收|运单号|交易提醒|订单已(?:确认|完成|发货)|已成功退订|已退订|退订成功|unsubscribe(?:d| successful)|payment (?:confirmed|received)"#)
-    private static let privateNumbers = regex(#"(?<![A-Z0-9])(?:[A-Z]?\d+(?:[-－]\d+){1,4}|\d{4,})(?![A-Z0-9])"#)
+    private static let previewTokens = regex(#"[A-Z\d][A-Z\d-]*"#)
+    private static let labeledBackup = regex(#"备用码"# + separator + token)
 
     static func candidate(id: Int64, sender: String, date: Date, body: String) -> SMSCleanupCandidate? {
         let original = body.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let text = original.precomposedStringWithCompatibilityMapping
         let signature = TextRules.signature(original)
-        var tokenToMask: String?
         let category: SMSCleanupCategory
         let searchTerm: String
         if contains(logistics, in: text), let hit = codeMatch([pickup, pickupByCode], in: text, minimumDigits: 2) {
             category = .pickup
             searchTerm = hit.term
-            tokenToMask = hit.code
         } else if let hit = codeMatch([codeAfter, codeBefore], in: text, minimumDigits: 4) {
             category = .verification
             searchTerm = hit.term
-            tokenToMask = hit.code
         } else {
             let offers = promotion.matches(in: text, range: NSRange(text.startIndex..., in: text))
             let optOut = contains(unsubscribe, in: text)
@@ -95,14 +93,36 @@ enum SMSCleanup {
             category = .promotion
             searchTerm = String(firstOffer)
         }
-        let masked = tokenToMask.map {
-            original.replacingOccurrences(of: $0, with: "••••", options: [.widthInsensitive, .caseInsensitive])
-        } ?? original
-        let safe = privateNumbers.stringByReplacingMatches(in: masked, range: NSRange(masked.startIndex..., in: masked),
-                                                           withTemplate: "••••")
-        let preview = safe.count > 160 ? String(safe.prefix(160)) + "…" : safe
+        let preview = redactedPreview(text)
         return SMSCleanupCandidate(id: id, sender: sender, date: date, signature: signature,
                                    category: category, searchTerm: searchTerm, preview: preview)
+    }
+
+    /// Mask every code-shaped token, including a backup code without a second keyword.
+    /// Work on the same compatibility-normalized text that the classifier inspected.
+    private static func redactedPreview(_ text: String) -> String {
+        let fullRange = NSRange(text.startIndex..., in: text)
+        let redactions = NSMutableIndexSet()
+        for match in previewTokens.matches(in: text, range: fullRange) {
+            guard let range = Range(match.range, in: text) else { continue }
+            let token = text[range]
+            let digits = token.filter(\.isNumber).count
+            if token.count >= 3 && (digits >= 2 || (digits == 1 && token.contains(where: \.isLetter))) {
+                redactions.add(in: match.range)
+            }
+        }
+        // A separately labelled backup can consist entirely of letters.
+        for pattern in [pickup, pickupByCode, codeAfter, codeBefore, labeledBackup] {
+            for match in pattern.matches(in: text, range: fullRange) {
+                redactions.add(in: match.range(withName: "code"))
+            }
+        }
+        let masked = NSMutableString(string: text)
+        redactions.enumerateRanges(options: .reverse) { range, _ in
+            masked.replaceCharacters(in: range, with: "••••")
+        }
+        let preview = masked as String
+        return preview.count > 160 ? String(preview.prefix(160)) + "…" : preview
     }
 
     static func searches(for candidate: SMSCleanupCandidate, body: String) -> [String] {

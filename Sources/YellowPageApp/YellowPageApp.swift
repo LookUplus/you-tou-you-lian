@@ -108,14 +108,8 @@ struct MainView: View {
         } message: {
             Text("将演示名片和短信恢复到初始状态。")
         }
-        .alert(model.isDemo ? "模拟清理短信？" : "删除所选短信？", isPresented: $model.confirmCleanup) {
-            Button("取消", role: .cancel) {}
-            Button(model.isDemo ? "模拟清理" : "移到最近删除", role: .destructive) { model.deleteReviewedMessages() }
-        } message: {
-            let count = model.reviewedCleanup.count
-            Text(model.isDemo
-                 ? "将从演示列表移除 \(count) 条短信。"
-                 : "「信息」将把已勾选的 \(count) 条候选移到「最近删除」。开启 iCloud 云端信息的设备会同步。切离「信息」可停下。")
+        .sheet(item: $model.cleanupReview) { review in
+            CleanupReviewSheet(model: model, review: review)
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             model.refreshContactAuthorization()
@@ -311,7 +305,7 @@ private struct WorkspaceActionDock: View {
                     .disabled(model.stopCleanupRequested)
             } else if model.cleanupResults != nil {
                 primaryAction(model.isDemo ? "模拟清理…" : "清理所选…", symbol: "trash",
-                              enabled: model.canDeleteReviewed) { model.confirmCleanup = true }
+                              enabled: model.canDeleteReviewed) { model.beginCleanupReview() }
             } else {
                 primaryAction("扫描短信", symbol: "magnifyingglass", enabled: !model.busy) { model.scanCleanup() }
             }

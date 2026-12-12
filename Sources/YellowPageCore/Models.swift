@@ -90,26 +90,59 @@ public enum TextRules {
             .folding(options: [.caseInsensitive], locale: Locale(identifier:"en_US_POSIX"))
             .filter { !$0.isWhitespace }
     }
-    public static func phone(_ input: String) -> String {
-        let s = input.trimmingCharacters(in:.whitespacesAndNewlines)
-        var digits = s.filter { $0.isASCII && $0.isNumber }
-        if s.hasPrefix("+86") || s.hasPrefix("0086") { digits=String(digits.dropFirst(s.hasPrefix("+86") ? 2 : 4)) }
-        else if digits.count == 13 && digits.hasPrefix("861") && !digits.hasPrefix("86106") { digits=String(digits.dropFirst(2)) }
-        return digits
-    }
-    public static func isSender(_ input: String) -> Bool {
-        senderNumber(input) != nil
-    }
+    /// The public string API returns an empty string for fields without one dialable number.
+    public static func phone(_ input: String) -> String { dialableNumber(input) ?? "" }
+
+    public static func isSender(_ input: String) -> Bool { senderNumber(input) != nil }
+
     static func senderNumber(_ input: String) -> String? {
         guard let number = dialableNumber(input), number.hasPrefix("106"), (6...24).contains(number.count) else { return nil }
         return number
     }
+
+    private static func nationalNumber(_ digits: String) -> String? {
+        guard !digits.isEmpty else { return nil }
+        if digits.hasPrefix("0086") {
+            return digits.count > 4 ? String(digits.dropFirst(4)) : nil
+        }
+        if digits.count == 13 && digits.hasPrefix("861") && !digits.hasPrefix("86106") {
+            return String(digits.dropFirst(2))
+        }
+        return digits
+    }
+
+    // A standalone number on either side of a space/dash can indicate a list copied into one field.
+    private static func looksLikeCompleteNumber(_ part: Substring) -> Bool {
+        let digits = part.hasPrefix("0086") ? part.dropFirst(4) : part
+        let count = digits.count
+        if digits.hasPrefix("106") { return (6...24).contains(count) }
+        if digits.hasPrefix("95") || digits.hasPrefix("96") { return (5...8).contains(count) }
+        if digits.hasPrefix("100") || digits.hasPrefix("123") { return count == 5 }
+        if digits.hasPrefix("400") { return count == 10 }
+        if digits.hasPrefix("1") { return count == 11 }
+        return digits.hasPrefix("0") && (10...12).contains(count)
+    }
+
     static func dialableNumber(_ input: String) -> String? {
-        let input = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        if input.contains("+") && (!input.hasPrefix("+86") || input.filter({$0 == "+"}).count != 1) { return nil }
-        let allowed = CharacterSet(charactersIn:"+0123456789 -()")
-        guard input.unicodeScalars.allSatisfy({allowed.contains($0)}) else { return nil }
-        return phone(input)
+        if input.utf8.allSatisfy({ (48...57).contains($0) }) { return nationalNumber(input) }
+
+        let text = input.folding(options: .widthInsensitive, locale: nil).trimmingCharacters(in: .whitespacesAndNewlines)
+        let international = text.hasPrefix("+86")
+        let local = international ? text.dropFirst(3) : (text.hasPrefix("0086") ? text.dropFirst(4) : text[...])
+        let explicitCountry = international || text.hasPrefix("0086")
+        let parts = local.split { character in
+            character.unicodeScalars.allSatisfy { $0.properties.generalCategory == .spaceSeparator } ||
+            character == "-" || character == "\u{2010}" || character == "\u{2011}" || character == "\u{2013}" ||
+            character == "(" || character == ")"
+        }
+        guard !parts.isEmpty, parts.allSatisfy({ $0.utf8.allSatisfy { (48...57).contains($0) } }) else { return nil }
+        let digits = parts.joined()
+        var split = digits.startIndex
+        for part in parts.dropLast() {
+            split = digits.index(split, offsetBy: part.count)
+            if looksLikeCompleteNumber(digits[..<split]) && looksLikeCompleteNumber(digits[split...]) { return nil }
+        }
+        return explicitCountry ? digits : nationalNumber(digits)
     }
     public static func signature(_ text: String) -> String? {
         let s=text.trimmingCharacters(in:.whitespacesAndNewlines.union(CharacterSet(charactersIn:"\u{feff}\u{200b}\u{fffc}")))

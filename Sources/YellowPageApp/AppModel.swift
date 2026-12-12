@@ -58,6 +58,12 @@ enum Page: String, CaseIterable, Identifiable {
     }
 }
 
+struct CleanupReview: Identifiable {
+    let id = UUID()
+    let rows: [SMSCleanupCandidate]
+    let outsideSearch: Set<Int64>
+}
+
 @MainActor final class AppModel: ObservableObject {
     @Published var confirmAdd = false
     @Published var undoRecord: WorkspaceRecord?
@@ -93,7 +99,7 @@ enum Page: String, CaseIterable, Identifiable {
     @Published var cleanupCategory = SMSCleanupCategory.pickup
     @Published var cleanupQuery = ""
     @Published var cleanupSelection = Set<Int64>()
-    @Published var confirmCleanup = false
+    @Published var cleanupReview: CleanupReview?
     @Published private(set) var cleanupRunning = false
     @Published private(set) var cleanupProgress: (current: Int, total: Int)?
     @Published private(set) var stopCleanupRequested = false
@@ -209,9 +215,18 @@ enum Page: String, CaseIterable, Identifiable {
     var cleanupRows: [SMSCleanupCandidate] {
         let query = cleanupQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         return (cleanupResults ?? []).filter { row in
-            row.category == cleanupCategory && (query.isEmpty || [row.sender, row.signature ?? "", row.preview]
-                .contains { $0.localizedCaseInsensitiveContains(query) })
+            row.category == cleanupCategory && matchesCleanupSearch(row, query: query)
         }
+    }
+    private func matchesCleanupSearch(_ row: SMSCleanupCandidate, query: String) -> Bool {
+        query.isEmpty || row.sender.localizedCaseInsensitiveContains(query)
+            || row.signature?.localizedCaseInsensitiveContains(query) == true
+            || row.preview.localizedCaseInsensitiveContains(query)
+    }
+    func outsideCleanupSearch(in reviewed: [SMSCleanupCandidate]) -> Set<Int64> {
+        let query = cleanupQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return [] }
+        return Set(reviewed.lazy.filter { !self.matchesCleanupSearch($0, query: query) }.map(\.id))
     }
     var cleanupTerms: [String] {
         let counts = Dictionary(grouping: cleanupRows, by: \.searchTerm)
@@ -231,11 +246,19 @@ enum Page: String, CaseIterable, Identifiable {
     func selectCleanupCategory(_ category: SMSCleanupCategory) {
         guard cleanupCategory != category else { return }
         cleanupCategory = category
+        cleanupReview = nil
         cleanupSelection = []
     }
 
     func selectVisibleCleanup() {
         cleanupSelection.formUnion(cleanupRows.filter { isDemo || $0.supportsAutomation }.map(\.id))
+    }
+
+    func beginCleanupReview() {
+        guard !busy, !choosingTemplate else { return }
+        let rows = reviewedCleanup
+        guard !rows.isEmpty else { return }
+        cleanupReview = CleanupReview(rows: rows, outsideSearch: outsideCleanupSearch(in: rows))
     }
     var selectedChanges: (added: Int, relabeled: Int) {
         guard let plan else { return (0, 0) }
@@ -316,6 +339,7 @@ enum Page: String, CaseIterable, Identifiable {
         mode = newMode; worker = WorkspaceWorker(mode: newMode, baseDirectory: baseDirectory, readers: readers)
         plan = nil; selected = []; search = ""; accounts = []; accountID = ""; records = []; error = nil
         cleanupResults = nil; cleanupCategory = .pickup; cleanupQuery = ""; cleanupNotice = ""; cleanupSelection = []
+        cleanupReview = nil
         demoRemoved = []
         historyWarning = ""; messageState = .unchecked; contactState = .unchecked; page = .prepare; writer = "automatic"
         limitDate = isDemo ? false : preferences.limitDate
@@ -340,6 +364,7 @@ enum Page: String, CaseIterable, Identifiable {
         perform("检查短信访问…") { await self.refreshMessages() }
     }
     func invalidateMessageAccess() {
+        cleanupReview = nil
         messageState = .unchecked; cleanupResults = nil; cleanupNotice = ""; cleanupSelection = []; invalidate()
     }
     func invalidateContactAccess() {
@@ -422,6 +447,7 @@ enum Page: String, CaseIterable, Identifiable {
     func scanCleanup() {
         guard !choosingTemplate else { return }
         perform("正在按短信内容归类…") {
+            self.cleanupReview = nil
             self.cleanupResults = nil
             self.cleanupNotice = ""
             self.cleanupSelection = []
@@ -467,9 +493,12 @@ enum Page: String, CaseIterable, Identifiable {
         activity = "正在停止清理…"
     }
 
-    func deleteReviewedMessages() {
-        guard canDeleteReviewed else { return }
-        let reviewed = reviewedCleanup
+    func deleteReviewedMessages(reviewID: UUID, excluding: Set<Int64> = []) {
+        guard canDeleteReviewed, let review = cleanupReview, reviewID == review.id else { return }
+        let reviewed = review.rows.filter { cleanupSelection.contains($0.id) && !excluding.contains($0.id) }
+        guard !reviewed.isEmpty else { return }
+        cleanupReview = nil
+        cleanupSelection = Set(reviewed.map(\.id))
         cleanupRunning = true
         mutating = true
         stopCleanupRequested = false
@@ -611,6 +640,7 @@ enum Page: String, CaseIterable, Identifiable {
         perform("重置演示…") {
             try await self.worker.reset(); self.invalidate(); self.records = []; self.page = .prepare
             self.demoRemoved = []; self.cleanupResults = nil; self.cleanupSelection = []; self.cleanupNotice = ""
+            self.cleanupQuery = ""; self.cleanupCategory = .pickup; self.cleanupReview = nil
             self.limitDate = false; self.notice = "演示已重置，可以重新扫描。真实通讯录未被修改。"
         }
     }

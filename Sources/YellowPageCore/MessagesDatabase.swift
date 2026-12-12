@@ -67,62 +67,110 @@ public enum MessagesDatabase {
     public static func deletionTargets(_ path: String, reviewed: [SMSCleanupCandidate]) throws -> [SMSDeletionTarget] {
         let approved = Dictionary(grouping: reviewed.filter(\.supportsAutomation), by: \.id)
         guard !approved.isEmpty else { return [] }
-        return try withReadOnlyDatabase(path) { db in
-            var lastRow: OpaquePointer?
-            guard sqlite3_prepare_v2(db, "SELECT max(ROWID) FROM message", -1, &lastRow, nil) == SQLITE_OK else {
-                throw Failure("无法核对当前短信范围。")
+        let review = try DeletionReview(path: path)
+        return try review.prepare(approved)
+    }
+
+    public static func deletionState(_ path: String, target: SMSDeletionTarget) throws -> SMSDeletionState {
+        guard let review = target.review, review.path == path else { return .changed }
+        return try review.state(of: target)
+    }
+
+    /// Targets in one batch share a connection. The lock serializes short read transactions
+    /// and their cache, and releasing the last target closes the connection.
+    final class DeletionReview: @unchecked Sendable {
+        let path: String
+        private let db: OpaquePointer
+        private let lock = NSLock()
+        private var wanted = Set<String>()
+        private var counts = [String: Int]()
+        private var countsVersion: Int64?
+
+        fileprivate init(path: String) throws {
+            self.path = path
+            db = try openReadOnlyDatabase(path)
+        }
+
+        deinit { sqlite3_close(db) }
+
+        fileprivate func prepare(_ approved: [Int64: [SMSCleanupCandidate]]) throws -> [SMSDeletionTarget] {
+            try withReadTransaction(db) {
+                let targets: [SMSDeletionTarget] = try readInbound(db, cleanup: true, ids: Array(approved.keys)) { row in
+                    guard let entries = approved[row.id], entries.count == 1, let candidate = entries.first,
+                          let text = verifiedBody(row, candidate: candidate) else { return nil }
+                    return SMSDeletionTarget(candidate: candidate, message: text,
+                                             searches: SMSCleanup.searches(for: candidate, body: text), review: self)
+                }
+                guard !targets.isEmpty else { return [] }
+                wanted = Set(targets.map { MessageText.normalized($0.message) })
+                try refreshCounts()
+                return targets.filter { counts[MessageText.normalized($0.message)] == 1 }.sorted {
+                    if $0.candidate.sender != $1.candidate.sender { return $0.candidate.sender < $1.candidate.sender }
+                    return ($0.candidate.date, $0.candidate.id) > ($1.candidate.date, $1.candidate.id)
+                }
             }
-            defer { sqlite3_finalize(lastRow) }
-            guard sqlite3_step(lastRow) == SQLITE_ROW else { throw Failure("无法核对当前短信范围。") }
-            let lastMessageID = sqlite3_column_int64(lastRow, 0)
-            let targets: [SMSDeletionTarget] = try readInbound(db, cleanup: true) { row in
-                guard let entries = approved[row.id], entries.count == 1, let candidate = entries.first,
-                      let text = row.text, let guid = row.guid, !MessageText.normalized(text).isEmpty,
-                      candidate.identity == identity(guid: guid, text: text),
-                      candidate.sender == row.sender, candidate.date == row.date else { return nil }
-                return SMSDeletionTarget(candidate: candidate, message: text, searches: SMSCleanup.searches(for: candidate, body: text),
-                                         lastMessageIDAtReview: lastMessageID)
+        }
+
+        fileprivate func state(of target: SMSDeletionTarget) throws -> SMSDeletionState {
+            lock.lock()
+            defer { lock.unlock() }
+            var moved: Int32 = 0
+            guard sqlite3_file_control(db, "main", SQLITE_FCNTL_HAS_MOVED, &moved) == SQLITE_OK, moved == 0 else {
+                throw Failure("本机短信数据库已更换，请重新扫描。")
             }
-            guard !targets.isEmpty else { return [] }
-            let wanted = Set(targets.map { MessageText.normalized($0.message) })
-            let counts = try activeBodyCounts(db, wanted: wanted)
-            return targets.filter { counts[MessageText.normalized($0.message)] == 1 }.sorted {
-                if $0.candidate.sender != $1.candidate.sender { return $0.candidate.sender < $1.candidate.sender }
-                return ($0.candidate.date, $0.candidate.id) > ($1.candidate.date, $1.candidate.id)
+            return try withReadTransaction(db) {
+                let candidate = target.candidate
+                let current: [String] = try readInbound(db, cleanup: true, ids: [candidate.id]) { row in
+                    verifiedBody(row, candidate: candidate)
+                }
+                guard let body = current.first else { return try recoveryState(db, candidate: candidate) }
+                try refreshCounts()
+                return counts[MessageText.normalized(body)] == 1 ? .active : .changed
+            }
+        }
+
+        private func refreshCounts() throws {
+            // The eligibility read already pinned this transaction's snapshot. Compare
+            // data_version only on this connection; unrelated handles have different counters.
+            var query: OpaquePointer?
+            guard sqlite3_prepare_v2(db, "PRAGMA main.data_version", -1, &query, nil) == SQLITE_OK else {
+                throw Failure("无法核对短信数据库的更新状态。")
+            }
+            defer { sqlite3_finalize(query) }
+            guard sqlite3_step(query) == SQLITE_ROW else { throw Failure("无法核对短信数据库的更新状态。") }
+            let version = sqlite3_column_int64(query, 0)
+            if countsVersion != version {
+                counts = try activeBodyCounts(db, wanted: wanted)
+                countsVersion = version
             }
         }
     }
 
-    public static func deletionState(_ path: String, target: SMSDeletionTarget) throws -> SMSDeletionState {
-        guard let expected = target.candidate.identity else { return .changed }
-        return try withReadOnlyDatabase(path) { db in
-            let sql = """
-            SELECT m.guid,m.text,m.attributedBody,h.id,m.date,m.service,m.is_from_me,
-              EXISTS(SELECT 1 FROM chat_message_join c WHERE c.message_id=m.ROWID),
-              EXISTS(SELECT 1 FROM chat_recoverable_message_join r WHERE r.message_id=m.ROWID)
-            FROM message m JOIN handle h ON h.ROWID=m.handle_id WHERE m.ROWID=?1
-            """
-            var query: OpaquePointer?
-            guard sqlite3_prepare_v2(db, sql, -1, &query, nil) == SQLITE_OK else {
-                throw Failure("无法读取「最近删除」的短信状态。")
-            }
-            defer { sqlite3_finalize(query) }
-            sqlite3_bind_int64(query, 1, target.candidate.id)
-            let step = sqlite3_step(query)
-            guard step != SQLITE_DONE else { return .changed }
-            guard step == SQLITE_ROW else { throw Failure("短信状态读取中断，请重新核对。") }
-            guard string(query, 0) == expected.guid, string(query, 3) == target.candidate.sender,
-                  date(from: sqlite3_column_double(query, 4)) == target.candidate.date,
-                  string(query, 5) == "SMS", sqlite3_column_int(query, 6) == 0 else { return .changed }
-            if sqlite3_column_int(query, 8) != 0 { return .recentlyDeleted }
-            guard sqlite3_column_int(query, 7) != 0, let text = body(query, text: 1, archive: 2).text,
-                  identity(guid: expected.guid, text: text) == expected else { return .changed }
-            // Messages searches across all senders, services and directions. A message that
-            // arrived after review can make a previously unique visible bubble ambiguous.
-            let expectedBody = MessageText.normalized(text)
-            let arrivals = try activeBodyCounts(db, wanted: [expectedBody], after: target.lastMessageIDAtReview)
-            return arrivals[expectedBody] == nil ? .active : .changed
+    private static func verifiedBody(_ row: IncomingSMS, candidate: SMSCleanupCandidate) -> String? {
+        guard let text = row.text, let guid = row.guid, let expected = candidate.identity,
+              candidate.sender == row.sender, candidate.date == row.date,
+              identity(guid: guid, text: text) == expected, !MessageText.normalized(text).isEmpty else { return nil }
+        return text
+    }
+
+    private static func recoveryState(_ db: OpaquePointer, candidate: SMSCleanupCandidate) throws -> SMSDeletionState {
+        let sql = """
+        SELECT m.guid,h.id,m.date FROM message m JOIN handle h ON h.ROWID=m.handle_id
+        WHERE m.ROWID=?1 AND m.service='SMS' AND m.is_from_me=0
+        AND EXISTS(SELECT 1 FROM chat_recoverable_message_join r WHERE r.message_id=m.ROWID)
+        """
+        var query: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &query, nil) == SQLITE_OK else {
+            throw Failure("无法读取「最近删除」的短信状态。")
         }
+        defer { sqlite3_finalize(query) }
+        sqlite3_bind_int64(query, 1, candidate.id)
+        let step = sqlite3_step(query)
+        guard step != SQLITE_DONE else { return .changed }
+        guard step == SQLITE_ROW else { throw Failure("短信状态读取中断，请重新核对。") }
+        guard string(query, 0) == candidate.identity?.guid, string(query, 1) == candidate.sender,
+              date(from: sqlite3_column_double(query, 2)) == candidate.date else { return .changed }
+        return .recentlyDeleted
     }
 
     private struct IncomingSMS {
@@ -140,8 +188,14 @@ public enum MessagesDatabase {
     }
 
     private static func withReadOnlyDatabase<T>(_ path: String, _ read: (OpaquePointer?) throws -> T) throws -> T {
+        let db = try openReadOnlyDatabase(path)
+        defer { sqlite3_close(db) }
+        return try withReadTransaction(db) { try read(db) }
+    }
+
+    private static func openReadOnlyDatabase(_ path: String) throws -> OpaquePointer {
         var db:OpaquePointer?
-        guard sqlite3_open_v2(path,&db,SQLITE_OPEN_READONLY|SQLITE_OPEN_FULLMUTEX,nil)==SQLITE_OK else {
+        guard sqlite3_open_v2(path,&db,SQLITE_OPEN_READONLY|SQLITE_OPEN_FULLMUTEX,nil)==SQLITE_OK, let db else {
             let systemError = db.map { sqlite3_system_errno($0) } ?? errno
             let detail = db.map { String(cString: sqlite3_errmsg($0)) } ?? "无法打开文件"
             if db != nil {sqlite3_close(db)}
@@ -154,16 +208,23 @@ public enum MessagesDatabase {
                 : errors.contains(ENOENT) ? .missingDatabase : .cannotOpen
             throw MessagesAccessError(kind: kind, path: path, detail: detail)
         }
-        defer {sqlite3_close(db)}
         sqlite3_busy_timeout(db,5000)
-        guard sqlite3_exec(db,"PRAGMA query_only=ON; BEGIN",nil,nil,nil)==SQLITE_OK else {throw Failure("信息数据库正忙，请稍后重试。")}
-        defer {sqlite3_exec(db,"ROLLBACK",nil,nil,nil)}
-        return try read(db)
+        guard sqlite3_exec(db, "PRAGMA query_only=ON", nil, nil, nil) == SQLITE_OK else {
+            sqlite3_close(db)
+            throw Failure("无法以只读模式查询短信数据库。")
+        }
+        return db
+    }
+
+    private static func withReadTransaction<T>(_ db: OpaquePointer, _ read: () throws -> T) throws -> T {
+        guard sqlite3_exec(db, "BEGIN", nil, nil, nil) == SQLITE_OK else { throw Failure("信息数据库正忙，请稍后重试。") }
+        defer { sqlite3_exec(db, "ROLLBACK", nil, nil, nil) }
+        return try read()
     }
 
     private enum InboundPurpose { case count, matching, cleanup }
 
-    private static func inboundSQL(_ db: OpaquePointer?, purpose: InboundPurpose) throws -> String {
+    private static func inboundSQL(_ db: OpaquePointer?, purpose: InboundPurpose, ids: [Int64]? = nil) throws -> String {
         func columns(_ table:String)->Set<String> {
             var q:OpaquePointer?;var names=Set<String>()
             guard sqlite3_prepare_v2(db,"PRAGMA table_info(\(table))",-1,&q,nil)==SQLITE_OK else {return names};defer{sqlite3_finalize(q)}
@@ -192,6 +253,11 @@ public enum MessagesDatabase {
             exclusions += ["recoverable_message_part", "message_attachment_join"].filter { columns($0).contains("message_id") }
                 .map { "AND NOT EXISTS(SELECT 1 FROM \($0) excluded WHERE excluded.message_id=m.ROWID)" }
         }
+        if let ids {
+            // Only Int64 identifiers reach this list, including selections larger than SQLite's bind limit.
+            let values = ids.map(String.init).joined(separator: ",")
+            exclusions.append("AND m.ROWID IN (\(values))")
+        }
         let fields = purpose == .count ? "h.id, COUNT(*)" : "h.id,m.date,m.text,m.attributedBody,\(spam),\(filter),m.ROWID,\(guid)"
         return """
         SELECT \(fields)
@@ -203,8 +269,8 @@ public enum MessagesDatabase {
         """
     }
 
-    private static func readInbound<T>(_ db: OpaquePointer?, cleanup: Bool, collect: (IncomingSMS) -> T?) throws -> [T] {
-        let sql = try inboundSQL(db, purpose: cleanup ? .cleanup : .matching)
+    private static func readInbound<T>(_ db: OpaquePointer?, cleanup: Bool, ids: [Int64]? = nil, collect: (IncomingSMS) -> T?) throws -> [T] {
+        let sql = try inboundSQL(db, purpose: cleanup ? .cleanup : .matching, ids: ids)
         var query:OpaquePointer?
         guard sqlite3_prepare_v2(db,sql,-1,&query,nil)==SQLITE_OK else {throw Failure("读取短信失败：\(String(cString:sqlite3_errmsg(db)))")}
         defer {sqlite3_finalize(query)}
@@ -224,18 +290,17 @@ public enum MessagesDatabase {
         return rows
     }
 
-    private static func activeBodyCounts(_ db: OpaquePointer?, wanted: Set<String>, after lastID: Int64? = nil) throws -> [String: Int] {
+    private static func activeBodyCounts(_ db: OpaquePointer?, wanted: Set<String>) throws -> [String: Int] {
         // Include every service and direction because Messages search spans them all.
         let sql = """
         SELECT m.text,m.attributedBody FROM message m
-        WHERE \(lastID == nil ? "" : "m.ROWID > ?1 AND") EXISTS(SELECT 1 FROM chat_message_join c WHERE c.message_id=m.ROWID)
+        WHERE EXISTS(SELECT 1 FROM chat_message_join c WHERE c.message_id=m.ROWID)
         """
         var query: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &query, nil) == SQLITE_OK else {
             throw Failure("无法核对短信正文是否唯一。")
         }
         defer { sqlite3_finalize(query) }
-        if let lastID { sqlite3_bind_int64(query, 1, lastID) }
         var counts = [String: Int]()
         var step = sqlite3_step(query)
         while step == SQLITE_ROW {
