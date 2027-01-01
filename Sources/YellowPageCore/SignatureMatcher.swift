@@ -41,13 +41,14 @@ enum SignatureMatcher {
     }
 
     static func resolve(_ signature: String, exactTargets: [String: [Person]], variants: [String: [Person]],
-                        targetsByID: [String: Person], evidence: [String: Set<String>], catalog: Set<String>?) -> Match {
+                        targetsByID: [String: Person], evidence: [String: Set<String>], catalog: Set<String>?,
+                        custom: Set<String> = []) -> Match {
         let normalized = TextRules.name(signature)
         let alias = key(signature)
         let named = exactTargets[normalized] ?? []
         let similar = alias.count >= 2 ? (variants[alias] ?? []) : []
         let learned = evidence[alias] ?? []
-        let candidateIDs = Set((named + similar).map(\.id)).union(learned)
+        let candidateIDs = Set((named + similar).map(\.id)).union(learned).union(custom)
         guard candidateIDs.count <= 1 else {
             return Match(.ambiguousContact, "签名指向多张名片，需人工核对")
         }
@@ -55,12 +56,15 @@ enum SignatureMatcher {
             return Match(.unknownSignature, "当前账户中没有可确认的企业名片")
         }
         let inCatalog = catalog?.contains(alias) == true || catalog?.contains(key(person.organization)) == true
-        if catalog != nil && !inCatalog && !learned.contains(id) {
+        if catalog != nil && !inCatalog && !learned.contains(id) && !custom.contains(id) {
             return Match(.outsideCatalog, "黄页未收录这家企业，本机历史也暂无已保存的对应号码")
         }
         let exact = named.contains { $0.id == id }
         if exact && (catalog == nil || inCatalog) {
             return Match(.add, "公司名称匹配", person: person)
+        }
+        if custom.contains(id) {
+            return Match(.add, "根据自定义别名匹配", person: person, requiresReview: true)
         }
         if learned.contains(id) {
             return Match(.add, "根据本机已保存号码的签名匹配", person: person, requiresReview: true)

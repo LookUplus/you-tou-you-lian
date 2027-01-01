@@ -9,20 +9,31 @@ enum Palette {
     static let paper = Color(red: 242 / 255, green: 241 / 255, blue: 246 / 255)
 
     static func canvas(in scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color(nsColor: .windowBackgroundColor) : paper
+        scheme == .dark ? color(0x1F2230) : color(0xF2F1F6)
     }
 
-    static func title(in scheme: ColorScheme) -> Color { scheme == .dark ? paper : ink }
-    static func secondary(in scheme: ColorScheme) -> Color { scheme == .dark ? Color(white: 0.72) : slate }
-    static func highlight(in scheme: ColorScheme) -> Color { scheme == .dark ? coral.opacity(0.16) : peach }
+    static func sidebar(in scheme: ColorScheme) -> Color { scheme == .dark ? color(0x252837) : color(0xF8F7FB) }
+    static func title(in scheme: ColorScheme) -> Color { scheme == .dark ? color(0xF2F1F6) : ink }
+    static func secondary(in scheme: ColorScheme) -> Color { scheme == .dark ? color(0xC6C8D8) : slate }
+    static func highlight(in scheme: ColorScheme) -> Color { scheme == .dark ? coral.opacity(0.16) : color(0xFCE6DD) }
 
     static func accentText(in scheme: ColorScheme) -> Color {
-        scheme == .dark ? peach : Color(red: 134 / 255, green: 65 / 255, blue: 40 / 255)
+        scheme == .dark ? color(0xFFB496) : color(0x864128)
     }
 
     static func success(in scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color(red: 0.60, green: 0.85, blue: 0.75)
-                         : Color(red: 0.16, green: 0.40, blue: 0.32)
+        scheme == .dark ? color(0x8DDBC2) : color(0x256B58)
+    }
+
+    static func surface(in scheme: ColorScheme) -> Color { scheme == .dark ? color(0x2D3142) : color(0xFFFFFF) }
+    static func selectionSurface(in scheme: ColorScheme) -> Color { scheme == .dark ? color(0x503A3B) : color(0xFCE6DD) }
+    static func segmentTrack(in scheme: ColorScheme) -> Color { scheme == .dark ? color(0x232635) : color(0xECE9F2) }
+    static func stroke(in scheme: ColorScheme) -> Color { scheme == .dark ? color(0x44485B) : color(0xE2DFE9) }
+
+    private static func color(_ hex: Int) -> Color {
+        Color(nsColor: NSColor(srgbRed: Double((hex >> 16) & 255) / 255,
+                               green: Double((hex >> 8) & 255) / 255,
+                               blue: Double(hex & 255) / 255, alpha: 1))
     }
 }
 
@@ -36,7 +47,7 @@ struct WorkspaceHeading: View {
         HStack(alignment: .center, spacing: 16) {
             VStack(alignment: .leading, spacing: 6) {
                 Text(title)
-                    .font(.system(size: 33, weight: .semibold))
+                    .font(.system(size: 26, weight: .bold))
                     .foregroundStyle(Palette.title(in: scheme))
                     .accessibilityAddTraits(.isHeader)
                 Text(subtitle)
@@ -45,7 +56,7 @@ struct WorkspaceHeading: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 4)
-            WorkspaceIcon(symbol: symbol, size: 47)
+            WorkspaceIcon(symbol: symbol, size: 44)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -59,11 +70,11 @@ struct WorkspaceIcon: View {
 
     var body: some View {
         Image(systemName: symbol)
-            .font(.system(size: size * 0.43, weight: .medium))
+            .font(.system(size: size * 0.44, weight: .semibold))
             .foregroundStyle(accent ? Palette.accentText(in: scheme) : Palette.secondary(in: scheme))
             .frame(width: size, height: size)
             .background(accent ? Palette.highlight(in: scheme) : Color.primary.opacity(0.06),
-                        in: RoundedRectangle(cornerRadius: size * 0.29, style: .continuous))
+                        in: RoundedRectangle(cornerRadius: size * 0.28, style: .continuous))
             .accessibilityHidden(true)
     }
 }
@@ -120,6 +131,46 @@ struct WorkspacePill: View {
     }
 }
 
+struct WorkspaceSegments<Option: Hashable>: View {
+    let label: String
+    let options: [Option]
+    @Binding var selection: Option
+    let title: (Option) -> String
+    @Environment(\.colorScheme) private var scheme
+
+    init(label: String, options: [Option], selection: Binding<Option>, title: @escaping (Option) -> String) {
+        self.label = label
+        self.options = options
+        self._selection = selection
+        self.title = title
+    }
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(options, id: \.self) { option in
+                let selected = option == selection
+                Button { selection = option } label: {
+                    Text(title(option))
+                        .font(.system(size: 12.5, weight: selected ? .semibold : .medium))
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, minHeight: 26)
+                        .foregroundStyle(selected ? Palette.accentText(in: scheme) : Palette.secondary(in: scheme))
+                        .background(selected ? Palette.selectionSurface(in: scheme) : Color.clear,
+                                    in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+        .padding(3)
+        .background(Palette.segmentTrack(in: scheme), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay { RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Palette.stroke(in: scheme), lineWidth: 1).allowsHitTesting(false) }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(label)
+    }
+}
+
 struct WorkspaceButtonStyle: ButtonStyle {
     enum Kind { case prominent, regular, compact }
     @Environment(\.colorScheme) private var scheme
@@ -131,9 +182,9 @@ struct WorkspaceButtonStyle: ButtonStyle {
         let prominent = kind == .prominent
         let compact = kind == .compact
         let activeAccent = enabled && prominent
-        let fill = activeAccent ? Palette.coral : Color.primary.opacity(scheme == .dark ? 0.095 : 0.052)
+        let fill = activeAccent ? Palette.coral : Palette.surface(in: scheme)
         let text = activeAccent ? Palette.ink : Palette.title(in: scheme)
-        let shape = RoundedRectangle(cornerRadius: prominent ? 12 : 9, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: compact ? 8 : 10, style: .continuous)
 
         configuration.label
             .font((compact ? Font.caption : .callout).weight(.semibold))
@@ -149,7 +200,7 @@ struct WorkspaceButtonStyle: ButtonStyle {
                         .allowsHitTesting(false)
                 }
                 if contrast == .increased || !activeAccent {
-                    shape.strokeBorder(Color.primary.opacity(contrast == .increased ? 0.34 : 0.08))
+                    shape.strokeBorder(contrast == .increased ? Color.primary.opacity(0.34) : Palette.stroke(in: scheme))
                         .allowsHitTesting(false)
                 }
             }
@@ -195,9 +246,9 @@ struct WorkspaceSearch: View {
         }
         .padding(.horizontal, 11)
         .frame(minHeight: 34)
-        .background(Color.primary.opacity(scheme == .dark ? 0.08 : 0.045), in: shape)
+        .background(Palette.surface(in: scheme), in: shape)
         .overlay {
-            shape.strokeBorder(focused ? Palette.coral.opacity(0.80) : Color.primary.opacity(0.05))
+            shape.strokeBorder(focused ? Palette.coral.opacity(0.80) : Palette.stroke(in: scheme))
                 .allowsHitTesting(false)
         }
     }
@@ -228,7 +279,7 @@ struct SetupCard<Content: View>: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(16)
-        .panelSurface(radius: 17)
+        .panelSurface(radius: 16)
     }
 }
 
@@ -327,21 +378,19 @@ private struct PanelSurface: ViewModifier {
 
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
-        let surface = scheme == .dark ? Color(nsColor: .controlBackgroundColor) : Color.white
+        let surface = Palette.surface(in: scheme)
         content
             .background {
                 ZStack {
                     shape.fill(surface)
-                    if scheme == .dark { shape.fill(Color.white.opacity(0.035)) }
                     if accent {
-                        shape.fill(scheme == .dark ? Palette.coral.opacity(0.11) : Palette.peach)
+                        shape.fill(scheme == .dark ? Palette.coral.opacity(0.11) : Palette.highlight(in: scheme))
                     }
                 }
-                .shadow(color: .black.opacity(scheme == .dark ? 0.13 : 0.035), radius: 9, y: 4)
             }
             .overlay {
                 shape.strokeBorder(accent ? Palette.coral.opacity(0.68)
-                                          : Color.primary.opacity(contrast == .increased ? 0.32 : 0.09))
+                                          : (contrast == .increased ? Color.primary.opacity(0.32) : Palette.stroke(in: scheme)))
                     .allowsHitTesting(false)
             }
     }
@@ -354,7 +403,7 @@ extension View {
             .frame(maxWidth: .infinity)
     }
 
-    func panelSurface(radius: CGFloat = 17, accent: Bool = false) -> some View {
+    func panelSurface(radius: CGFloat = 16, accent: Bool = false) -> some View {
         modifier(PanelSurface(radius: radius, accent: accent))
     }
 

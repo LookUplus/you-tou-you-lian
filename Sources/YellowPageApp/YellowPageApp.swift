@@ -31,15 +31,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
 @main struct YellowPageApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
-    @StateObject private var model = AppModel()
+    @StateObject private var model: AppModel
+    @AppStorage("appearance.v1") private var appearance = "system"
+    init() {
+        HeadlessRunner.runIfRequested()
+        _model = StateObject(wrappedValue: AppModel())
+    }
     var body: some Scene {
         Window("有头有脸", id: "main") {
             MainView(model: model).frame(minWidth: 860, minHeight: 620)
                 .onAppear { delegate.model = model; DispatchQueue.main.async { NSApp.windows.filter { $0.title == "有头有脸" }.forEach { $0.delegate = delegate } } }
                 .environment(\.locale, Locale(identifier: "zh_CN"))
+                .preferredColorScheme(appearance == "dark" ? .dark : (appearance == "light" ? .light : nil))
         }
         .defaultSize(width: 1170, height: 790)
         .windowToolbarStyle(.unified)
+        .commands {
+            CommandMenu("外观") {
+                Picker("界面模式", selection: $appearance) {
+                    Text("跟随系统").tag("system")
+                    Text("浅色模式").tag("light")
+                    Text("深色模式").tag("dark")
+                }
+                .pickerStyle(.inline)
+            }
+        }
     }
 }
 
@@ -60,13 +76,12 @@ struct MainView: View {
                 .background(Palette.canvas(in: scheme).ignoresSafeArea())
                 .toolbar {
                     ToolbarItem(placement: .primaryAction) {
-                        Picker("数据来源", selection: Binding(get: { model.mode }, set: { model.changeMode($0) })) {
-                            Text("演示数据").tag(WorkspaceMode.demo)
-                            Text("自己的数据").tag(WorkspaceMode.personal)
-                        }
-                        .labelsHidden()
-                        .pickerStyle(.segmented)
-                        .frame(width: 192)
+                        WorkspaceSegments(label: "数据来源",
+                                          options: [WorkspaceMode.demo, WorkspaceMode.personal],
+                                          selection: Binding(get: { model.mode }, set: { model.changeMode($0) }),
+                                          title: { $0 == .demo ? "演示数据" : "自己的数据" })
+                            .frame(width: 192)
+                            .tint(nil)
                         .disabled(model.busy || model.choosingTemplate)
                         .help("切换演示数据与本机数据")
                     }
@@ -178,6 +193,7 @@ struct MainView: View {
         .padding(.horizontal, 12)
         .padding(.top, 18)
         .padding(.bottom, 14)
+        .background(Palette.sidebar(in: scheme))
     }
 
     private func badge(for destination: Page) -> Int {
@@ -220,8 +236,8 @@ private struct SidebarDestination: View {
             }
             .foregroundStyle(selected ? Palette.accentText(in: scheme) : Palette.title(in: scheme))
             .padding(.horizontal, 11)
-            .frame(height: 39)
-            .background(selected ? Palette.highlight(in: scheme) : hovering ? Color.primary.opacity(0.05) : .clear,
+            .frame(height: 38)
+            .background(selected ? Palette.selectionSurface(in: scheme) : hovering ? Color.primary.opacity(0.05) : .clear,
                         in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }

@@ -81,11 +81,13 @@ public final class DesktopWorkspace {
         }
         guard let template else { throw Failure("请先选择 vCards 的 .vcf 文件或解压后的文件夹。") }
         let catalog = try VCardCatalog.read(at: template)
+        let custom = try CustomAliases.load(from: baseDirectory)
         let gateway = ContactsGateway()
         guard try gateway.containers().contains(where: { $0.id == container }) else { throw Failure("请重新选择通讯录账户。") }
         return try Planner.make(observations: MessagesDatabase.read(MessagesDatabase.defaultPath), people: gateway.people(),
             config: ScanConfiguration(database: MessagesDatabase.defaultPath, since: since, container: container,
-                catalogNames: catalog.organizations, useLocalHistory: true, catalogPhones: catalog.servicePhones))
+                catalogNames: catalog.organizations, useLocalHistory: true, catalogPhones: catalog.servicePhones,
+                customAliases: custom))
     }
 
     public func apply(plan: Plan, selected: Set<String>, writer: String) throws -> Journal {

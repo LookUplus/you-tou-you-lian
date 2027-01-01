@@ -48,10 +48,13 @@ public struct ScanConfiguration: Codable {
     public var catalogNames: [String]?
     public var useLocalHistory: Bool?
     public var catalogPhones: [CatalogPhone]?
+    public var customAliases: [String: String]?
     public init(database: String, since: Date, container: String, catalogNames: [String]?=nil,
-                useLocalHistory: Bool? = nil, catalogPhones: [CatalogPhone]? = nil) {
+                useLocalHistory: Bool? = nil, catalogPhones: [CatalogPhone]? = nil,
+                customAliases: [String: String]? = nil) {
         self.database=database; self.since=since; self.container=container; self.catalogNames=catalogNames; self.useLocalHistory=useLocalHistory
         self.catalogPhones = catalogPhones
+        self.customAliases = customAliases
     }
 }
 public enum DecisionStatus: String, Codable {

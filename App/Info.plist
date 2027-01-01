@@ -1,19 +1,38 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-  <key>CFBundleIdentifier</key><string>cn.lookuplus.yellowpage.desktop</string>
-  <key>CFBundleName</key><string>有头有脸</string>
-  <key>CFBundleDisplayName</key><string>有头有脸</string>
-  <key>CFBundleExecutable</key><string>YellowPageApp</string>
-  <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.8.2</string>
-  <key>CFBundleVersion</key><string>20</string>
-  <key>CFBundleIconFile</key><string>AppIcon</string>
-  <key>LSMinimumSystemVersion</key><string>13.0</string>
-  <key>NSPrincipalClass</key><string>NSApplication</string>
-  <key>NSHighResolutionCapable</key><true/>
-  <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
-  <key>CFBundleLocalizations</key><array><string>zh_CN</string></array>
-  <key>NSContactsUsageDescription</key><string>核对现有企业名片，在你确认后补充短信号码或更新标签。</string>
-  <key>NSAppleEventsUsageDescription</key><string>在你确认保存或撤销时，通过系统「联系人」App 更新号码及标签。</string>
-</dict></plist>
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>zh_CN</string>
+	<key>CFBundleDisplayName</key>
+	<string>有头有脸</string>
+	<key>CFBundleExecutable</key>
+	<string>YellowPageApp</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
+	<key>CFBundleIdentifier</key>
+	<string>cn.lookuplus.yellowpage.desktop</string>
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>zh_CN</string>
+	</array>
+	<key>CFBundleName</key>
+	<string>有头有脸</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>0.8.5</string>
+	<key>CFBundleVersion</key>
+	<string>23</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>13.0</string>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>在你确认保存或撤销时，通过系统「联系人」App 更新号码及标签。</string>
+	<key>NSContactsUsageDescription</key>
+	<string>核对现有企业名片，在你确认后补充短信号码或更新标签。</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSPrincipalClass</key>
+	<string>NSApplication</string>
+</dict>
+</plist>

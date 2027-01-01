@@ -43,6 +43,7 @@ public enum Planner {
         let smart = config.useLocalHistory == true
         let evidence = smart ? SignatureMatcher.learnedOwners(histories: histories, owners: owners) : [:]
         let variants = smart ? Dictionary(grouping: targets, by: { SignatureMatcher.key($0.organization) }) : [:]
+        let customEvidence = smart ? customAliasEvidence(config.customAliases, targets: targets, byName: byName) : [:]
         let targetsByID = Dictionary(targets.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let variantCatalog = config.catalogNames.map { Set($0.map(SignatureMatcher.key)) }
         var decisions=[Decision]()
@@ -60,7 +61,8 @@ public enum Planner {
                 let matches = signatures.map { signature in
                     if let match = signatureMatches[signature] { return match }
                     let match = SignatureMatcher.resolve(signature, exactTargets: byName, variants: variants,
-                                                         targetsByID: targetsByID, evidence: evidence, catalog: variantCatalog)
+                                                         targetsByID: targetsByID, evidence: evidence, catalog: variantCatalog,
+                                                         custom: customEvidence[SignatureMatcher.key(signature)] ?? [])
                     signatureMatches[signature] = match
                     return match
                 }
@@ -127,6 +129,30 @@ public enum Planner {
             decisions.append(contentsOf: serviceLabelSuggestions(targets: targets, owners: owners, catalog: phones, now: now))
         }
         return Plan(createdAt:now,configuration:config,decisions:decisions,scannedMessages:observations.count)
+    }
+
+    private static func customAliasEvidence(_ aliases: [String: String]?, targets: [Person],
+                                            byName: [String: [Person]]) -> [String: Set<String>] {
+        guard let aliases, !aliases.isEmpty else { return [:] }
+        var result: [String: Set<String>] = [:]
+        for (rawKey, rawTarget) in aliases {
+            let aliasKey = SignatureMatcher.key(rawKey)
+            let target = rawTarget.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !aliasKey.isEmpty, !target.isEmpty else { continue }
+            let exact = byName[TextRules.name(target)] ?? []
+            let candidates: [Person]
+            if !exact.isEmpty {
+                candidates = exact
+            } else {
+                let targetKey = SignatureMatcher.key(target)
+                candidates = targetKey.count >= 2 ? targets.filter { SignatureMatcher.key($0.organization) == targetKey } : []
+            }
+            let ids = Set(candidates.map(\.id))
+            // An ambiguous target name never selects an arbitrary card.
+            guard ids.count == 1, let id = ids.first else { continue }
+            result[aliasKey, default: []].insert(id)
+        }
+        return result
     }
 
     private static func serviceLabelSuggestions(targets: [Person], owners: [String: Set<String>],
